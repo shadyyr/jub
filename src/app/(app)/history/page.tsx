@@ -112,7 +112,7 @@ function Weeks() {
         const from = addDays(start, (week - 1) * 7);
         const sets = list.reduce((n, s) => n + s.set_logs.length, 0);
         return (
-          <details key={week} open={i === 0} className="group rounded-lg bg-surface">
+          <details key={week} open={i === 0} className="group/week rounded-lg bg-surface">
             <summary className="flex min-h-16 cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-4 py-3 select-none [&::-webkit-details-marker]:hidden">
               <span>
                 <span className="block text-lg font-bold">Week {week}</span>
@@ -124,7 +124,7 @@ function Weeks() {
                 <span className="num">
                   {list.length} {list.length === 1 ? "workout" : "workouts"} · {sets} {sets === 1 ? "set" : "sets"}
                 </span>
-                <ChevronRight size={18} aria-hidden className="transition-transform duration-200 group-open:rotate-90" />
+                <ChevronRight size={18} aria-hidden className="transition-transform duration-200 group-open/week:rotate-90" />
               </span>
             </summary>
             <div className="divide-y divide-line border-t border-line">
@@ -149,13 +149,22 @@ function SessionBlock({ session }: { session: WeekSession }) {
     entry.sets.push(set);
     byExercise.set(set.exercise_id, entry);
   }
+  const count = byExercise.size + session.session_exercise_status.length;
   return (
-    <section className="px-4 py-3.5">
-      <h3 className="flex items-baseline justify-between gap-3">
-        <span className="font-bold">{session.day_name}</span>
-        <span className="text-sm text-ink-2">{shortDate(session.session_date)}</span>
-      </h3>
-      <ul className="mt-2 space-y-1.5">
+    <details className="group/day">
+      <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-4 py-2.5 select-none [&::-webkit-details-marker]:hidden">
+        <span>
+          <span className="block font-bold">{session.day_name}</span>
+          <span className="block text-sm text-ink-2">{shortDate(session.session_date)}</span>
+        </span>
+        <span className="flex items-center gap-2 text-sm text-ink-2">
+          <span className="num">
+            {count} {count === 1 ? "exercise" : "exercises"}
+          </span>
+          <ChevronRight size={16} aria-hidden className="transition-transform duration-200 group-open/day:rotate-90" />
+        </span>
+      </summary>
+      <ul className="space-y-1.5 px-4 pt-0.5 pb-4">
         {[...byExercise.entries()].map(([id, ex]) => (
           <li key={id} className="flex flex-wrap items-baseline justify-between gap-x-4">
             <Link href={`/history?exercise=${id}`} className="text-ink-2 underline-offset-4 hover:text-ink hover:underline">
@@ -179,7 +188,7 @@ function SessionBlock({ session }: { session: WeekSession }) {
           <li className="text-sm text-ink-3">Nothing was logged.</li>
         ) : null}
       </ul>
-    </section>
+    </details>
   );
 }
 
