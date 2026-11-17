@@ -16,7 +16,8 @@ export type CellRead =
   | { kind: "unreadable" };
 
 export type ImportExercise = { name: string; target: Target; row: number };
-export type ImportDay = { name: string; exercises: ImportExercise[] };
+/** `row` is the grid row holding the day name, or null when the sheet had no day heading. */
+export type ImportDay = { name: string; row: number | null; exercises: ImportExercise[] };
 
 export type Analysis = {
   /** Column index of each week, in order. */
@@ -134,10 +135,10 @@ export function analyze(grid: Grid, plateLb: number): Analysis {
 
     if (!target && !hasData) {
       // A name on its own line starts a day.
-      days.push({ name: name.charAt(0).toUpperCase() + name.slice(1), exercises: [] });
+      days.push({ name: name.charAt(0).toUpperCase() + name.slice(1), row: r, exercises: [] });
       return;
     }
-    if (days.length === 0) days.push({ name: "Day 1", exercises: [] });
+    if (days.length === 0) days.push({ name: "Day 1", row: null, exercises: [] });
     days[days.length - 1].exercises.push({
       name: name.charAt(0).toUpperCase() + name.slice(1),
       target: target ?? { sets: 2, repMin: 8, repMax: 12, toFailure: false },

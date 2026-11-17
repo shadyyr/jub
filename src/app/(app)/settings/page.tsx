@@ -41,6 +41,12 @@ export default function SettingsPage() {
         />
       </section>
 
+      <section aria-labelledby="import" className="mt-10">
+        <h2 id="import" className="mb-1 text-lg font-bold">Import workouts</h2>
+        <p className="mb-4 text-ink-2">Bring in your split and past weeks from a spreadsheet, by pasting the cells or from a screenshot.</p>
+        <LinkButton href="/import">Import from a spreadsheet</LinkButton>
+      </section>
+
       <section aria-labelledby="account" className="mt-10">
         <h2 id="account" className="mb-1 text-lg font-semibold">Account</h2>
         <p className="mb-4 text-ink-2">Signed in as {user?.email}</p>
