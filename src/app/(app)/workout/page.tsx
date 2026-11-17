@@ -1,0 +1,502 @@
+"use client";
+
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowDown, ArrowUp, Check, Equal, Plus, SlidersHorizontal } from "lucide-react";
+import { useRef, useState } from "react";
+import { Button, ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows } from "@/components/ui";
+import { num, repRange, shortDate, ymd } from "@/lib/format";
+import { useRoutines } from "@/lib/hooks";
+import { supabase, unwrap } from "@/lib/supabase";
+import type {
+  ExerciseStatus,
+  LastSet,
+  RoutineDay,
+  RoutineDayExercise,
+  SetLog,
+  WorkoutSession,
+} from "@/lib/types";
+
+export default function WorkoutPage() {
+  const routines = useRoutines();
+  const recent = useQuery({
+    queryKey: ["sessions-recent"],
+    queryFn: async () =>
+      unwrap(
+        await supabase.from("workout_sessions").select("*").order("started_at", { ascending: false }).limit(10),
+      ) as WorkoutSession[],
+  });
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [finished, setFinished] = useState<string | null>(null);
+
+  if (routines.isLoading || recent.isLoading) return <SkeletonRows rows={6} />;
+  if (routines.error || recent.error) {
+    return <ErrorNote error={routines.error ?? recent.error} retry={() => (routines.refetch(), recent.refetch())} />;
+  }
+
+  const routine = routines.data?.find((r) => r.is_active) ?? routines.data?.[0];
+  const days = routine?.routine_days ?? [];
+  const training = days.filter((d) => !d.is_rest);
+
+  if (!routine || training.length === 0) {
+    return (
+      <>
+        <PageHeader title="Workout" />
+        <div className="rounded-lg border border-dashed border-line-strong p-5">
+          <h2 className="text-lg font-semibold">Set up your split first</h2>
+          <p className="mt-1 text-ink-2">
+            Name your training days, add the exercises you do on each, and set how many sets and reps you aim for.
+            Then this screen becomes your log.
+          </p>
+          <LinkButton href="/routine" variant="primary" className="mt-4">
+            Build your split
+          </LinkButton>
+        </div>
+      </>
+    );
+  }
+
+  const open = recent.data?.find((s) => !s.completed_at && days.some((d) => d.id === s.routine_day_id));
+  const lastDone = recent.data?.find((s) => s.completed_at && days.some((d) => d.id === s.routine_day_id));
+
+  // Next up: the training day after the one you finished most recently, wrapping around.
+  let nextId = training[0].id;
+  if (lastDone) {
+    const at = days.findIndex((d) => d.id === lastDone.routine_day_id);
+    for (let i = 1; i <= days.length; i++) {
+      const d = days[(at + i) % days.length];
+      if (!d.is_rest) {
+        nextId = d.id;
+        break;
+      }
+    }
+  }
+  const dayId = chosen ?? open?.routine_day_id ?? nextId;
+  const day = days.find((d) => d.id === dayId) ?? training[0];
+  const session = open && open.routine_day_id === day.id ? open : null;
+
+  return (
+    <>
+      <PageHeader title="Workout">
+        <LinkButton href="/routine" variant="quiet" size="sm">
+          <SlidersHorizontal size={16} aria-hidden />
+          Edit split
+        </LinkButton>
+      </PageHeader>
+
+      <div role="tablist" aria-label={`${routine.name} days`} className="-mx-4 mb-5 flex gap-1.5 overflow-x-auto px-4 pb-1 md:mx-0 md:px-0">
+        {days.map((d) => {
+          const selected = d.id === day.id;
+          return (
+            <button
+              key={d.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => {
+                setChosen(d.id);
+                setFinished(null);
+              }}
+              className={`relative h-10 shrink-0 rounded-md border px-3.5 text-base font-medium transition-colors duration-150 ${
+                selected
+                  ? "border-ink bg-ink text-bg"
+                  : d.is_rest
+                    ? "border-transparent text-ink-3 hover:text-ink-2"
+                    : "border-line-strong bg-surface text-ink-2 hover:text-ink"
+              }`}
+            >
+              {d.name}
+              {d.id === nextId && !selected ? (
+                <span aria-label="next up" className="absolute -top-1 -right-1 size-2.5 rounded-full border-2 border-bg bg-accent" />
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+
+      {finished ? (
+        <p role="status" className="mb-4 flex items-center gap-2 rounded-md bg-accent-soft px-3 py-2.5 text-sm font-medium">
+          <Check size={16} aria-hidden /> {finished} logged. Next up is {days.find((d) => d.id === nextId)?.name}.
+        </p>
+      ) : null}
+
+      {day.is_rest ? (
+        <p className="rounded-lg border border-dashed border-line-strong p-5 text-ink-2">
+          Rest day. Pick another day above if you are training anyway.
+        </p>
+      ) : day.routine_day_exercises.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-line-strong p-5">
+          <p className="text-ink-2">{day.name} has no exercises yet.</p>
+          <LinkButton href="/routine" className="mt-3">
+            Add exercises
+          </LinkButton>
+        </div>
+      ) : (
+        <DayWorkout
+          key={day.id}
+          day={day}
+          session={session}
+          onFinished={() => {
+            setChosen(null);
+            setFinished(day.name);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+type StatusRow = { exercise_id: string; status: ExerciseStatus };
+
+function DayWorkout({
+  day,
+  session,
+  onFinished,
+}: {
+  day: RoutineDay;
+  session: WorkoutSession | null;
+  onFinished: () => void;
+}) {
+  const qc = useQueryClient();
+  const [sessionId, setSessionId] = useState<string | null>(session?.id ?? null);
+  const creating = useRef<Promise<string> | null>(null);
+  const exerciseIds = day.routine_day_exercises.map((e) => e.exercise_id);
+
+  const sets = useQuery({
+    queryKey: ["sets", sessionId],
+    enabled: !!sessionId,
+    queryFn: async () => unwrap(await supabase.from("set_logs").select("*").eq("session_id", sessionId!)) as SetLog[],
+  });
+  const statuses = useQuery({
+    queryKey: ["status", sessionId],
+    enabled: !!sessionId,
+    queryFn: async () =>
+      unwrap(
+        await supabase.from("session_exercise_status").select("exercise_id,status").eq("session_id", sessionId!),
+      ) as StatusRow[],
+  });
+  // What you did the last time each exercise came up, on any day of the split.
+  const last = useQuery({
+    queryKey: ["last", exerciseIds.join(","), sessionId],
+    placeholderData: keepPreviousData,
+    queryFn: async () =>
+      unwrap(await supabase.rpc("last_sets", { p_exercise_ids: exerciseIds, p_exclude: sessionId })) as LastSet[],
+  });
+
+  /** The session row is created the moment you log the first thing, not before. */
+  function ensureSession(): Promise<string> {
+    if (sessionId) return Promise.resolve(sessionId);
+    creating.current ??= (async () => {
+      // Only one session is ever open; close any that were left unfinished.
+      await supabase.from("workout_sessions").update({ completed_at: new Date().toISOString() }).is("completed_at", null);
+      const row = unwrap(
+        await supabase
+          .from("workout_sessions")
+          .insert({ routine_day_id: day.id, day_name: day.name, session_date: ymd() })
+          .select()
+          .single(),
+      ) as WorkoutSession;
+      qc.setQueryData(["sets", row.id], []);
+      qc.setQueryData(["status", row.id], []);
+      setSessionId(row.id);
+      qc.invalidateQueries({ queryKey: ["sessions-recent"] });
+      return row.id;
+    })().catch((e) => {
+      creating.current = null;
+      throw e;
+    });
+    return creating.current;
+  }
+
+  const saveSet = useMutation({
+    mutationFn: async (v: { exerciseId: string; n: number; weight: number; reps: number }) => {
+      const id = await ensureSession();
+      const row = unwrap(
+        await supabase
+          .from("set_logs")
+          .upsert(
+            { session_id: id, exercise_id: v.exerciseId, set_number: v.n, weight: v.weight, reps: v.reps },
+            { onConflict: "session_id,exercise_id,set_number" },
+          )
+          .select()
+          .single(),
+      ) as SetLog;
+      qc.setQueryData<SetLog[]>(["sets", id], (old = []) => [
+        ...old.filter((s) => !(s.exercise_id === row.exercise_id && s.set_number === row.set_number)),
+        row,
+      ]);
+    },
+  });
+
+  const clearSet = useMutation({
+    mutationFn: async (v: { exerciseId: string; n: number }) => {
+      if (!sessionId) return;
+      unwrap(
+        await supabase
+          .from("set_logs")
+          .delete()
+          .eq("session_id", sessionId)
+          .eq("exercise_id", v.exerciseId)
+          .eq("set_number", v.n)
+          .select("id"),
+      );
+      qc.setQueryData<SetLog[]>(["sets", sessionId], (old = []) =>
+        old.filter((s) => !(s.exercise_id === v.exerciseId && s.set_number === v.n)),
+      );
+    },
+  });
+
+  const setStatus = useMutation({
+    mutationFn: async (v: { exerciseId: string; status: ExerciseStatus | null }) => {
+      const id = await ensureSession();
+      if (v.status) {
+        unwrap(
+          await supabase
+            .from("session_exercise_status")
+            .upsert({ session_id: id, exercise_id: v.exerciseId, status: v.status })
+            .select("exercise_id"),
+        );
+      } else {
+        unwrap(
+          await supabase
+            .from("session_exercise_status")
+            .delete()
+            .eq("session_id", id)
+            .eq("exercise_id", v.exerciseId)
+            .select("exercise_id"),
+        );
+      }
+      qc.setQueryData<StatusRow[]>(["status", id], (old = []) => [
+        ...old.filter((s) => s.exercise_id !== v.exerciseId),
+        ...(v.status ? [{ exercise_id: v.exerciseId, status: v.status }] : []),
+      ]);
+    },
+  });
+
+  const finish = useMutation({
+    mutationFn: async () =>
+      unwrap(
+        await supabase
+          .from("workout_sessions")
+          .update({ completed_at: new Date().toISOString() })
+          .eq("id", sessionId!)
+          .select("id"),
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["sessions-recent"] });
+      qc.invalidateQueries({ queryKey: ["last"] });
+      qc.invalidateQueries({ queryKey: ["history"] });
+      onFinished();
+    },
+  });
+
+  if (sessionId && (sets.isLoading || statuses.isLoading)) return <SkeletonRows rows={5} />;
+
+  const logged = sets.data ?? [];
+  const error = sets.error ?? last.error ?? saveSet.error ?? clearSet.error ?? setStatus.error ?? finish.error;
+
+  return (
+    <>
+      {error ? (
+        <div className="mb-4">
+          <ErrorNote error={error} />
+        </div>
+      ) : null}
+
+      <div className="space-y-4">
+        {day.routine_day_exercises.map((rde) => (
+          <ExerciseCard
+            key={rde.id}
+            rde={rde}
+            logs={logged.filter((s) => s.exercise_id === rde.exercise_id)}
+            last={(last.data ?? []).filter((s) => s.exercise_id === rde.exercise_id)}
+            status={statuses.data?.find((s) => s.exercise_id === rde.exercise_id)?.status ?? null}
+            onSave={(n, weight, reps) => saveSet.mutate({ exerciseId: rde.exercise_id, n, weight, reps })}
+            onClear={(n) => clearSet.mutate({ exerciseId: rde.exercise_id, n })}
+            onStatus={(status) => setStatus.mutate({ exerciseId: rde.exercise_id, status })}
+          />
+        ))}
+      </div>
+
+      <div className="mt-6 flex items-center justify-between gap-3">
+        <p className="num text-sm text-ink-2">
+          {logged.length} {logged.length === 1 ? "set" : "sets"} logged
+        </p>
+        <Button variant="primary" disabled={!sessionId || finish.isPending} onClick={() => finish.mutate()}>
+          {finish.isPending ? "Saving…" : `Finish ${day.name}`}
+        </Button>
+      </div>
+    </>
+  );
+}
+
+function ExerciseCard({
+  rde,
+  logs,
+  last,
+  status,
+  onSave,
+  onClear,
+  onStatus,
+}: {
+  rde: RoutineDayExercise;
+  logs: SetLog[];
+  last: LastSet[];
+  status: ExerciseStatus | null;
+  onSave: (n: number, weight: number, reps: number) => void;
+  onClear: (n: number) => void;
+  onStatus: (s: ExerciseStatus | null) => void;
+}) {
+  const [rows, setRows] = useState(() => Math.max(rde.target_sets, ...logs.map((l) => l.set_number)));
+  const lastSorted = [...last].sort((a, b) => a.set_number - b.set_number);
+  const from = lastSorted[0];
+
+  return (
+    <Panel>
+      <div className="flex items-start justify-between gap-3 px-3 pt-3 pb-2">
+        <div className="min-w-0">
+          <h2 className="text-lg leading-snug font-semibold">{rde.exercises.name}</h2>
+          <p className="num text-sm text-ink-2">
+            {rde.target_sets} × {repRange(rde.rep_min, rde.rep_max, rde.to_failure)}
+            {from ? (
+              <span className="text-ink-3">
+                {" "}
+                · last on {from.day_name}, {shortDate(from.session_date)}
+              </span>
+            ) : null}
+          </p>
+        </div>
+        <select
+          aria-label={`Status for ${rde.exercises.name}`}
+          value={status ?? ""}
+          onChange={(e) => onStatus((e.target.value || null) as ExerciseStatus | null)}
+          className={`h-9 shrink-0 rounded-md border bg-surface px-2 text-sm font-medium ${
+            status ? "border-warn text-warn" : "border-line-strong text-ink-2"
+          }`}
+        >
+          <option value="">Doing it</option>
+          <option value="skipped">Skipped</option>
+          <option value="injury">Injury</option>
+        </select>
+      </div>
+
+      {status ? (
+        <p className="border-t border-line px-3 py-3 text-sm text-ink-2">
+          Marked {status === "injury" ? "as injury" : "skipped"} for this session. Nothing to log.
+        </p>
+      ) : (
+        <>
+          <div aria-hidden className="grid grid-cols-[2rem_1fr_1fr_1.5rem] gap-2 border-t border-line px-3 pt-2 text-xs font-medium text-ink-2">
+            <span>Set</span>
+            <span>Weight, lb</span>
+            <span>Reps</span>
+            <span />
+          </div>
+          <ol className="px-3 pt-1 pb-1">
+            {Array.from({ length: rows }, (_, i) => {
+              const n = i + 1;
+              return (
+                <SetRow
+                  key={n}
+                  n={n}
+                  name={rde.exercises.name}
+                  log={logs.find((l) => l.set_number === n)}
+                  ghost={lastSorted.find((l) => l.set_number === n) ?? lastSorted[lastSorted.length - 1]}
+                  onSave={(w, r) => onSave(n, w, r)}
+                  onClear={() => onClear(n)}
+                />
+              );
+            })}
+          </ol>
+          <div className="px-1.5 pb-1.5">
+            <Button variant="quiet" size="sm" onClick={() => setRows(rows + 1)} disabled={rows >= 20}>
+              <Plus size={16} aria-hidden />
+              Add set
+            </Button>
+          </div>
+        </>
+      )}
+    </Panel>
+  );
+}
+
+const cell =
+  "num h-11 w-full rounded-md border border-line-strong bg-bg px-3 text-[1.0625rem] font-medium text-ink " +
+  "placeholder:font-normal placeholder:text-ink-3 hover:border-ink-3 focus:border-accent focus:outline-none " +
+  "focus:ring-2 focus:ring-accent/25 transition-colors duration-150";
+
+function SetRow({
+  n,
+  name,
+  log,
+  ghost,
+  onSave,
+  onClear,
+}: {
+  n: number;
+  name: string;
+  log: SetLog | undefined;
+  ghost: LastSet | undefined;
+  onSave: (weight: number, reps: number) => void;
+  onClear: () => void;
+}) {
+  const [weight, setWeight] = useState(log ? num(log.weight, 2) : "");
+  const [reps, setReps] = useState(log ? String(log.reps) : "");
+
+  function commit(w: string, r: string) {
+    const wt = w.trim();
+    const rt = r.trim();
+    if (wt === "" && rt === "") {
+      if (log) onClear();
+      return;
+    }
+    const wn = Number(wt);
+    const rn = Number(rt);
+    if (wt === "" || rt === "" || !Number.isFinite(wn) || !Number.isInteger(rn) || wn < 0 || rn < 0) return;
+    if (!log || Number(log.weight) !== wn || log.reps !== rn) onSave(wn, rn);
+  }
+
+  // Compare with the same set last time: more weight wins, then more reps.
+  const wn = Number(weight);
+  const rn = Number(reps);
+  const filled = weight.trim() !== "" && reps.trim() !== "" && Number.isFinite(wn) && Number.isFinite(rn);
+  let delta: "up" | "same" | "down" | null = null;
+  if (filled && ghost) {
+    const gw = Number(ghost.weight);
+    delta = wn > gw || (wn === gw && rn > ghost.reps) ? "up" : wn === gw && rn === ghost.reps ? "same" : "down";
+  }
+
+  return (
+    <li className="grid grid-cols-[2rem_1fr_1fr_1.5rem] items-center gap-2 py-1">
+      <span className="num text-base font-medium text-ink-2">{n}</span>
+      <input
+        className={cell}
+        inputMode="decimal"
+        enterKeyHint="next"
+        aria-label={`${name}, set ${n}, weight in pounds${ghost ? `, last time ${num(Number(ghost.weight), 2)}` : ""}`}
+        placeholder={ghost ? num(Number(ghost.weight), 2) : "—"}
+        value={weight}
+        onChange={(e) => setWeight(e.target.value.replace(/[^\d.]/g, ""))}
+        onBlur={() => commit(weight, reps)}
+      />
+      <input
+        className={cell}
+        inputMode="numeric"
+        enterKeyHint="done"
+        aria-label={`${name}, set ${n}, reps${ghost ? `, last time ${ghost.reps}` : ""}`}
+        placeholder={ghost ? String(ghost.reps) : "—"}
+        value={reps}
+        onChange={(e) => setReps(e.target.value.replace(/\D/g, ""))}
+        onBlur={() => commit(weight, reps)}
+      />
+      <span className="flex justify-center">
+        {delta === "up" ? (
+          <ArrowUp size={18} className="text-good" aria-label="Better than last time" />
+        ) : delta === "same" ? (
+          <Equal size={18} className="text-ink-3" aria-label="Same as last time" />
+        ) : delta === "down" ? (
+          <ArrowDown size={18} className="text-warn" aria-label="Below last time" />
+        ) : null}
+      </span>
+    </li>
+  );
+}

@@ -1,0 +1,550 @@
+"use client";
+
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ArrowDown, ArrowLeft, ArrowUp, Plus, Trash2, X } from "lucide-react";
+import { useId, useState } from "react";
+import { Button, ErrorNote, Field, LinkButton, Panel, SkeletonRows, inputClass } from "@/components/ui";
+import { useExercises, useRoutines } from "@/lib/hooks";
+import { supabase, unwrap } from "@/lib/supabase";
+import type { Exercise, Routine, RoutineDay, RoutineDayExercise } from "@/lib/types";
+
+const TEMPLATES: { id: string; label: string; days: string[] }[] = [
+  { id: "pplul", label: "Push, Pull, Legs, Upper, Lower", days: ["Push", "Pull", "Legs", "Upper", "Lower"] },
+  { id: "ppl", label: "Push, Pull, Legs", days: ["Push", "Pull", "Legs"] },
+  { id: "ul", label: "Upper, Lower, Rest, Upper, Lower", days: ["Upper A", "Lower A", "Rest", "Upper B", "Lower B"] },
+  { id: "blank", label: "Start blank", days: [] },
+];
+
+const smallInput =
+  "num h-10 w-full rounded-md border border-line-strong bg-bg px-2 text-center text-[1rem] " +
+  "hover:border-ink-3 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25";
+
+export default function RoutinePage() {
+  const qc = useQueryClient();
+  const routines = useRoutines();
+  const exercises = useExercises();
+  const [selected, setSelected] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  // Every edit on this page is a small write followed by a refresh of the split.
+  const run = useMutation({
+    mutationFn: (fn: () => Promise<unknown>) => fn(),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["routines"] });
+      qc.invalidateQueries({ queryKey: ["exercises"] });
+    },
+  });
+
+  const header = (
+    <header className="mb-5 flex min-h-11 items-center gap-1">
+      <LinkButton href="/workout" variant="quiet" size="icon" aria-label="Back to workout" className="-ml-2.5">
+        <ArrowLeft size={20} aria-hidden />
+      </LinkButton>
+      <h1 className="text-2xl font-semibold tracking-tight [font-stretch:88%]">Your split</h1>
+    </header>
+  );
+
+  if (routines.isLoading) return <>{header}<SkeletonRows rows={5} /></>;
+  if (routines.error) return <>{header}<ErrorNote error={routines.error} retry={() => routines.refetch()} /></>;
+
+  const all = routines.data ?? [];
+  const routine = all.find((r) => r.id === selected) ?? all.find((r) => r.is_active) ?? all[0];
+
+  if (creating || !routine) {
+    return (
+      <>
+        {header}
+        <NewRoutine
+          canCancel={!!routine}
+          onCancel={() => setCreating(false)}
+          onCreated={(id) => {
+            setSelected(id);
+            setCreating(false);
+            qc.invalidateQueries({ queryKey: ["routines"] });
+          }}
+        />
+      </>
+    );
+  }
+
+  return (
+    <>
+      {header}
+      <ErrorNote error={run.error} />
+
+      <div className="mb-6 flex flex-wrap items-end gap-2">
+        {all.length > 1 ? (
+          <Field label="Split" className="min-w-40 flex-1">
+            <select className={inputClass} value={routine.id} onChange={(e) => setSelected(e.target.value)}>
+              {all.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                  {r.is_active ? " (in use)" : ""}
+                </option>
+              ))}
+            </select>
+          </Field>
+        ) : null}
+        <Button onClick={() => setCreating(true)}>
+          <Plus size={16} aria-hidden />
+          New split
+        </Button>
+      </div>
+
+      <RoutineEditor
+        key={routine.id}
+        routine={routine}
+        library={exercises.data ?? []}
+        busy={run.isPending}
+        run={(fn) => run.mutate(fn)}
+        onDeleted={() => setSelected(null)}
+      />
+    </>
+  );
+}
+
+function NewRoutine({
+  canCancel,
+  onCancel,
+  onCreated,
+}: {
+  canCancel: boolean;
+  onCancel: () => void;
+  onCreated: (id: string) => void;
+}) {
+  const [name, setName] = useState("");
+  const [template, setTemplate] = useState(TEMPLATES[0].id);
+
+  const create = useMutation({
+    mutationFn: async () => {
+      const t = TEMPLATES.find((x) => x.id === template)!;
+      await supabase.from("routines").update({ is_active: false }).eq("is_active", true);
+      const routine = unwrap(
+        await supabase
+          .from("routines")
+          .insert({ name: name.trim() || (t.days.length ? t.label : "My split"), is_active: true })
+          .select("id")
+          .single(),
+      ) as { id: string };
+      if (t.days.length) {
+        unwrap(
+          await supabase
+            .from("routine_days")
+            .insert(t.days.map((d, i) => ({ routine_id: routine.id, name: d, position: i, is_rest: d === "Rest" })))
+            .select("id"),
+        );
+      }
+      return routine.id;
+    },
+    onSuccess: onCreated,
+  });
+
+  return (
+    <form
+      className="space-y-5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        create.mutate();
+      }}
+    >
+      <p className="text-ink-2">Pick a starting shape. You can rename, add, remove and reorder days afterwards.</p>
+      <fieldset className="space-y-2">
+        <legend className="mb-1.5 text-sm font-medium text-ink-2">Days</legend>
+        {TEMPLATES.map((t) => (
+          <label
+            key={t.id}
+            className={`flex min-h-12 cursor-pointer items-center gap-3 rounded-md border px-3 transition-colors duration-150 ${
+              template === t.id ? "border-accent bg-accent-soft" : "border-line-strong bg-surface hover:bg-surface-2"
+            }`}
+          >
+            <input
+              type="radio"
+              name="template"
+              className="size-4 accent-(--accent)"
+              checked={template === t.id}
+              onChange={() => setTemplate(t.id)}
+            />
+            <span className="font-medium">{t.label}</span>
+          </label>
+        ))}
+      </fieldset>
+      <Field label="Name (optional)">
+        <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Winter bulk" />
+      </Field>
+      <ErrorNote error={create.error} />
+      <div className="flex gap-2">
+        {canCancel ? <Button onClick={onCancel}>Cancel</Button> : null}
+        <Button type="submit" variant="primary" disabled={create.isPending} className="flex-1">
+          {create.isPending ? "Creating…" : "Create split"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+type Run = (fn: () => Promise<unknown>) => void;
+
+function RoutineEditor({
+  routine,
+  library,
+  busy,
+  run,
+  onDeleted,
+}: {
+  routine: Routine;
+  library: Exercise[];
+  busy: boolean;
+  run: Run;
+  onDeleted: () => void;
+}) {
+  const [name, setName] = useState(routine.name);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const days = routine.routine_days;
+
+  const swapDays = (a: RoutineDay, b: RoutineDay) =>
+    run(async () => {
+      unwrap(await supabase.from("routine_days").update({ position: b.position }).eq("id", a.id).select("id"));
+      unwrap(await supabase.from("routine_days").update({ position: a.position }).eq("id", b.id).select("id"));
+    });
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-end gap-2">
+        <Field label="Split name" className="flex-1">
+          <input
+            className={inputClass}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={() => {
+              const next = name.trim();
+              if (!next) return setName(routine.name);
+              if (next !== routine.name) {
+                run(async () => unwrap(await supabase.from("routines").update({ name: next }).eq("id", routine.id).select("id")));
+              }
+            }}
+          />
+        </Field>
+        {routine.is_active ? (
+          <span className="flex h-11 items-center rounded-md bg-accent-soft px-3 text-sm font-medium">In use</span>
+        ) : (
+          <Button
+            variant="primary"
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                await supabase.from("routines").update({ is_active: false }).eq("is_active", true);
+                unwrap(await supabase.from("routines").update({ is_active: true }).eq("id", routine.id).select("id"));
+              })
+            }
+          >
+            Use this split
+          </Button>
+        )}
+      </div>
+
+      {days.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-line-strong p-4 text-ink-2">
+          No days yet. Add your first training day below.
+        </p>
+      ) : null}
+
+      {days.map((day, i) => (
+        <DayEditor
+          key={day.id}
+          day={day}
+          library={library}
+          run={run}
+          onUp={i > 0 ? () => swapDays(day, days[i - 1]) : undefined}
+          onDown={i < days.length - 1 ? () => swapDays(day, days[i + 1]) : undefined}
+        />
+      ))}
+
+      <div className="flex flex-wrap gap-2">
+        <Button
+          disabled={busy}
+          onClick={() =>
+            run(async () =>
+              unwrap(
+                await supabase
+                  .from("routine_days")
+                  .insert({
+                    routine_id: routine.id,
+                    name: `Day ${days.length + 1}`,
+                    position: Math.max(-1, ...days.map((d) => d.position)) + 1,
+                  })
+                  .select("id"),
+              ),
+            )
+          }
+        >
+          <Plus size={16} aria-hidden />
+          Add day
+        </Button>
+        <Button
+          disabled={busy}
+          onClick={() =>
+            run(async () =>
+              unwrap(
+                await supabase
+                  .from("routine_days")
+                  .insert({
+                    routine_id: routine.id,
+                    name: "Rest",
+                    is_rest: true,
+                    position: Math.max(-1, ...days.map((d) => d.position)) + 1,
+                  })
+                  .select("id"),
+              ),
+            )
+          }
+        >
+          <Plus size={16} aria-hidden />
+          Add rest day
+        </Button>
+      </div>
+
+      <div className="border-t border-line pt-5">
+        {confirmDelete ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm text-ink-2">Delete “{routine.name}”? Logged workouts stay in History.</span>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => {
+                run(async () => unwrap(await supabase.from("routines").delete().eq("id", routine.id).select("id")));
+                onDeleted();
+              }}
+            >
+              Yes, delete
+            </Button>
+            <Button size="sm" onClick={() => setConfirmDelete(false)}>
+              Keep
+            </Button>
+          </div>
+        ) : (
+          <Button variant="danger" size="sm" onClick={() => setConfirmDelete(true)}>
+            <Trash2 size={16} aria-hidden />
+            Delete this split
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DayEditor({
+  day,
+  library,
+  run,
+  onUp,
+  onDown,
+}: {
+  day: RoutineDay;
+  library: Exercise[];
+  run: Run;
+  onUp?: () => void;
+  onDown?: () => void;
+}) {
+  const [name, setName] = useState(day.name);
+  const [adding, setAdding] = useState("");
+  const listId = useId();
+  const items = day.routine_day_exercises;
+
+  const addExercise = () => {
+    const wanted = adding.trim();
+    if (!wanted) return;
+    setAdding("");
+    run(async () => {
+      // Reuse the library exercise with this name so push day and upper day share history.
+      let ex = library.find((e) => e.name.toLowerCase() === wanted.toLowerCase());
+      if (!ex) {
+        const found = unwrap(await supabase.from("exercises").select("id,name").ilike("name", wanted).limit(1)) as Exercise[];
+        ex = found[0] ?? (unwrap(await supabase.from("exercises").insert({ name: wanted }).select("id,name").single()) as Exercise);
+      }
+      unwrap(
+        await supabase
+          .from("routine_day_exercises")
+          .insert({
+            routine_day_id: day.id,
+            exercise_id: ex.id,
+            position: Math.max(-1, ...items.map((x) => x.position)) + 1,
+            target_sets: 2,
+            rep_min: 8,
+            rep_max: 12,
+          })
+          .select("id"),
+      );
+    });
+  };
+
+  const swap = (a: RoutineDayExercise, b: RoutineDayExercise) =>
+    run(async () => {
+      unwrap(await supabase.from("routine_day_exercises").update({ position: b.position }).eq("id", a.id).select("id"));
+      unwrap(await supabase.from("routine_day_exercises").update({ position: a.position }).eq("id", b.id).select("id"));
+    });
+
+  return (
+    <Panel>
+      <div className="flex items-center gap-1 bg-surface-2 px-2 py-2">
+        <input
+          aria-label="Day name"
+          className="h-10 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 text-lg font-semibold hover:border-line-strong focus:border-accent focus:bg-surface focus:outline-none"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onBlur={() => {
+            const next = name.trim();
+            if (!next) return setName(day.name);
+            if (next !== day.name) {
+              run(async () => unwrap(await supabase.from("routine_days").update({ name: next }).eq("id", day.id).select("id")));
+            }
+          }}
+        />
+        <Button variant="quiet" size="icon-sm" aria-label={`Move ${day.name} up`} disabled={!onUp} onClick={onUp}>
+          <ArrowUp size={16} aria-hidden />
+        </Button>
+        <Button variant="quiet" size="icon-sm" aria-label={`Move ${day.name} down`} disabled={!onDown} onClick={onDown}>
+          <ArrowDown size={16} aria-hidden />
+        </Button>
+        <Button
+          variant="danger"
+          size="icon-sm"
+          aria-label={`Remove ${day.name}`}
+          onClick={() => run(async () => unwrap(await supabase.from("routine_days").delete().eq("id", day.id).select("id")))}
+        >
+          <Trash2 size={16} aria-hidden />
+        </Button>
+      </div>
+
+      {day.is_rest ? (
+        <p className="px-3 py-3 text-sm text-ink-2">Rest day. It is skipped when working out what comes next.</p>
+      ) : (
+        <>
+          {items.length ? (
+            <ul className="divide-y divide-line">
+              {items.map((x, i) => (
+                <ExerciseEditor
+                  key={x.id}
+                  item={x}
+                  run={run}
+                  onUp={i > 0 ? () => swap(x, items[i - 1]) : undefined}
+                  onDown={i < items.length - 1 ? () => swap(x, items[i + 1]) : undefined}
+                />
+              ))}
+            </ul>
+          ) : (
+            <p className="px-3 pt-3 text-sm text-ink-2">No exercises yet.</p>
+          )}
+          <form
+            className="flex gap-2 p-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              addExercise();
+            }}
+          >
+            <input
+              className={inputClass}
+              list={listId}
+              placeholder="Add an exercise"
+              aria-label={`Add an exercise to ${day.name}`}
+              value={adding}
+              onChange={(e) => setAdding(e.target.value)}
+            />
+            <datalist id={listId}>
+              {library.map((e) => (
+                <option key={e.id} value={e.name} />
+              ))}
+            </datalist>
+            <Button type="submit" disabled={!adding.trim()}>
+              Add
+            </Button>
+          </form>
+        </>
+      )}
+    </Panel>
+  );
+}
+
+function ExerciseEditor({
+  item,
+  run,
+  onUp,
+  onDown,
+}: {
+  item: RoutineDayExercise;
+  run: Run;
+  onUp?: () => void;
+  onDown?: () => void;
+}) {
+  const [sets, setSets] = useState(String(item.target_sets));
+  const [min, setMin] = useState(String(item.rep_min));
+  const [max, setMax] = useState(item.rep_max == null ? "" : String(item.rep_max));
+  const name = item.exercises.name;
+
+  const save = (patch: Partial<Pick<RoutineDayExercise, "target_sets" | "rep_min" | "rep_max" | "to_failure">>) =>
+    run(async () => unwrap(await supabase.from("routine_day_exercises").update(patch).eq("id", item.id).select("id")));
+
+  function commit() {
+    const s = Math.min(20, Math.max(1, Math.round(Number(sets)) || item.target_sets));
+    const lo = Math.max(1, Math.round(Number(min)) || item.rep_min);
+    const hiRaw = max.trim() === "" ? null : Math.round(Number(max));
+    const hi = hiRaw == null || !Number.isFinite(hiRaw) ? null : Math.max(lo, hiRaw);
+    setSets(String(s));
+    setMin(String(lo));
+    setMax(hi == null ? "" : String(hi));
+    if (s !== item.target_sets || lo !== item.rep_min || hi !== item.rep_max) {
+      save({ target_sets: s, rep_min: lo, rep_max: hi });
+    }
+  }
+
+  const digits = (set: (v: string) => void) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    set(e.target.value.replace(/\D/g, ""));
+
+  return (
+    <li className="px-3 py-3">
+      <div className="flex items-center gap-1">
+        <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
+        <Button variant="quiet" size="icon-sm" aria-label={`Move ${name} up`} disabled={!onUp} onClick={onUp}>
+          <ArrowUp size={16} aria-hidden />
+        </Button>
+        <Button variant="quiet" size="icon-sm" aria-label={`Move ${name} down`} disabled={!onDown} onClick={onDown}>
+          <ArrowDown size={16} aria-hidden />
+        </Button>
+        <Button
+          variant="quiet"
+          size="icon-sm"
+          aria-label={`Remove ${name}`}
+          onClick={() => run(async () => unwrap(await supabase.from("routine_day_exercises").delete().eq("id", item.id).select("id")))}
+        >
+          <X size={16} aria-hidden />
+        </Button>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-ink-2">
+        <label className="flex items-center gap-2">
+          Sets
+          <input className={`${smallInput} w-14`} inputMode="numeric" value={sets} onChange={digits(setSets)} onBlur={commit} />
+        </label>
+        <span className="flex items-center gap-2">
+          Reps
+          <input className={`${smallInput} w-14`} inputMode="numeric" aria-label={`${name} minimum reps`} value={min} onChange={digits(setMin)} onBlur={commit} />
+          {item.to_failure ? (
+            <span>to failure</span>
+          ) : (
+            <>
+              <span aria-hidden>to</span>
+              <input className={`${smallInput} w-14`} inputMode="numeric" aria-label={`${name} maximum reps`} value={max} onChange={digits(setMax)} onBlur={commit} />
+            </>
+          )}
+        </span>
+        <label className="flex h-10 items-center gap-2">
+          <input
+            type="checkbox"
+            className="size-4 accent-(--accent)"
+            checked={item.to_failure}
+            onChange={(e) => save({ to_failure: e.target.checked })}
+          />
+          To failure
+        </label>
+      </div>
+    </li>
+  );
+}
