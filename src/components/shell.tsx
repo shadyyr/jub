@@ -1,6 +1,7 @@
 "use client";
 
 import { Dumbbell, LineChart, Settings, Utensils } from "lucide-react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
@@ -49,7 +50,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-5xl">
       <nav aria-label="Main" className="sticky top-0 hidden h-dvh w-52 shrink-0 flex-col border-r border-line px-3 py-6 md:flex">
-        <Link href="/food" className="mb-6 px-4 text-2xl font-extrabold tracking-tight">
+        <Link href="/food" className="mb-6 flex items-center gap-2.5 px-4 text-2xl font-extrabold tracking-tight">
+          <Image src="/logo.png" alt="" width={30} height={30} priority />
           jub
         </Link>
         <ul className="space-y-0.5">

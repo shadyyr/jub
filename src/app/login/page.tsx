@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useAuth } from "@/components/providers";
@@ -79,7 +80,10 @@ export default function LoginPage() {
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center px-5 py-10">
-      <p className="text-4xl font-extrabold tracking-tight">jub</p>
+      <p className="flex items-center gap-3 text-4xl font-extrabold tracking-tight">
+        <Image src="/logo.png" alt="" width={44} height={44} priority />
+        jub
+      </p>
 
       {/* The two modes are tabs, so which one you are in is always visible at a glance. */}
       <div role="tablist" aria-label="Sign in or create an account" className="mt-7 grid grid-cols-2 rounded-full bg-surface-2 p-1">

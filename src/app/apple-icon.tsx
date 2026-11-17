@@ -1,29 +1,9 @@
-import { ImageResponse } from "next/og";
+import { logoImage } from "@/lib/logo-image";
 
 export const size = { width: 180, height: 180 };
 export const contentType = "image/png";
 
-// App icon: the wordmark's j on the dark app ground.
+// iOS home-screen icon. iOS fills transparency with black, so give it the app ground.
 export default function Icon() {
-  return new ImageResponse(
-    (
-      <div
-        style={{
-          width: "100%",
-          height: "100%",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          background: "#111110",
-          color: "#f4f4f0",
-          fontSize: 111,
-          fontWeight: 800,
-          letterSpacing: -3,
-        }}
-      >
-        j
-      </div>
-    ),
-    size,
-  );
+  return logoImage(180, 0.8, "#111110");
 }
