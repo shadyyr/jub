@@ -77,10 +77,81 @@ export async function lookupBarcode(code: string): Promise<FoodDraft | null> {
   return toDraft({ ...json.product, code });
 }
 
+/** Lowercase, no accents or punctuation, simple plurals folded ("breasts" -> "breast"). */
+function words(text: string): string[] {
+  return text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/&/g, " ")
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .map((w) => (w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w));
+}
+
+type Ranked = { draft: FoodDraft; score: number; coverage: number };
+
+/**
+ * The database's own order is loose: it matches words in other languages and ranks
+ * flavoured variants above the plain food. This keeps results that contain every word
+ * searched for (in the name or brand) and orders them so the plain, exact food comes first.
+ */
+export function rankResults(query: string, products: OffProduct[]): FoodDraft[] {
+  const q = [...new Set(words(query))];
+  if (q.length === 0) return [];
+  const seen = new Set<string>();
+  const ranked: Ranked[] = [];
+
+  products.forEach((p, index) => {
+    const draft = toDraft(p);
+    if (!draft) return;
+    const key = `${draft.name.toLowerCase()}|${(draft.brand ?? "").toLowerCase()}|${draft.kcal}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+
+    const name = words(draft.name);
+    const brand = words(Array.isArray(p.brands) ? p.brands.join(" ") : (p.brands ?? ""));
+    const inName = q.filter((w) => name.includes(w));
+    const inEither = q.filter((w) => name.includes(w) || brand.includes(w));
+    const coverage = inEither.length / q.length;
+    if (coverage === 0) return;
+
+    let score = 0;
+    const nameText = ` ${name.join(" ")} `;
+    const phrase = ` ${q.join(" ")} `;
+    if (name.length === q.length && inName.length === q.length) score += 100; // "Chicken breast"
+    if (nameText.includes(phrase)) score += 30;
+    if (nameText.startsWith(phrase)) score += 10;
+    score += inName.length * 8; // words in the product name count more than in the brand
+    // Each extra word is a variant (flavour, cut, coating), so plainer names rank higher.
+    score -= name.filter((w) => !q.includes(w)).length * 6;
+    // The app is in English; foreign-language listings are rarely what was meant.
+    const lang = (p as { lang?: string }).lang;
+    if (lang && lang !== "en") score -= 25;
+    const countries = (p as { countries_tags?: string[] }).countries_tags ?? [];
+    if (countries.includes("en:united-states")) score += 6;
+    // A little weight for products people actually scan.
+    const scans = Number((p as { unique_scans_n?: number }).unique_scans_n) || 0;
+    score += Math.log2(1 + scans) * 2;
+    // Ties keep the database's order.
+    score -= index * 0.01;
+    ranked.push({ draft, score, coverage });
+  });
+
+  // Only fall back to partial matches when nothing contains every word.
+  const full = ranked.filter((r) => r.coverage === 1);
+  const pool = full.length > 0 ? full : ranked.filter((r) => r.coverage >= 0.5);
+  return pool
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 30)
+    .map((r) => r.draft);
+}
+
 export async function searchFoods(q: string): Promise<FoodDraft[]> {
-  const url = `https://search.openfoodfacts.org/search?q=${encodeURIComponent(q)}&page_size=25&fields=${FIELDS}`;
+  // Ask for a wide page, then keep and order the relevant ones ourselves.
+  const url = `https://search.openfoodfacts.org/search?q=${encodeURIComponent(q)}&page_size=100&fields=${FIELDS},lang,countries_tags,unique_scans_n`;
   const res = await fetch(url, { headers: { "User-Agent": UA }, next: { revalidate: 3600 } });
   if (!res.ok) throw new Error(`Food database returned ${res.status}`);
   const json = (await res.json()) as { hits?: OffProduct[] };
-  return (json.hits ?? []).map(toDraft).filter((d): d is FoodDraft => d !== null);
+  return rankResults(q, json.hits ?? []);
 }
