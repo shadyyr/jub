@@ -201,13 +201,13 @@ input[type="number"]::-webkit-inner-spin-button {
   from { transform: scaleX(0); }
 }
 /* A whole screen arriving after navigation. */
-.anim-page { animation: page-in 320ms var(--ease-out-expo) both; }
+.anim-page { animation: page-in 320ms var(--ease-out-expo) backwards; }
 /* A piece of content appearing inside a screen. */
-.anim-in { animation: rise-in 240ms var(--ease-out-expo) both; }
+.anim-in { animation: rise-in 240ms var(--ease-out-expo) backwards; }
 /* A small mark confirming something, like the better-than-last-time arrow. */
-.anim-pop { animation: pop-in 260ms var(--ease-out-expo) both; }
+.anim-pop { animation: pop-in 260ms var(--ease-out-expo) backwards; }
 /* A progress bar filling from empty when it first shows. */
-.anim-grow { animation: grow-x 700ms var(--ease-out-expo) both; transform-origin: left; }
+.anim-grow { animation: grow-x 700ms var(--ease-out-expo) backwards; transform-origin: left; }
 
 /* Sections that open and close (history weeks) slide instead of snapping. */
 :root { interpolate-size: allow-keywords; }

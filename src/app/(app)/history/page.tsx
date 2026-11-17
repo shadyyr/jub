@@ -1,11 +1,12 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, ChevronRight } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, ChevronRight, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useState } from "react";
-import { ErrorNote, LinkButton, PageHeader, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Button, ErrorNote, LinkButton, PageHeader, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
 import { WeightChart, type ChartPoint } from "@/components/weight-chart";
 import { addDays, num, parseYmd, shortDate } from "@/lib/format";
 import { useExercises } from "@/lib/hooks";
@@ -52,9 +53,35 @@ type WeekSession = {
   day_name: string;
   session_date: string;
   started_at: string;
+  completed_at: string | null;
+  routine_day_id: string | null;
   set_logs: { exercise_id: string; set_number: number; weight: number; reps: number; exercises: { name: string } }[];
-  session_exercise_status: { status: "skipped" | "injury"; exercises: { name: string } }[];
+  session_exercise_status: { exercise_id: string; status: "skipped" | "injury"; exercises: { name: string } }[];
 };
+
+type Toast = { id: number; message: string; undo: () => Promise<void> };
+
+const sessionRow = (s: WeekSession) => ({
+  id: s.id,
+  routine_day_id: s.routine_day_id,
+  day_name: s.day_name,
+  session_date: s.session_date,
+  started_at: s.started_at,
+  completed_at: s.completed_at,
+});
+const setRows = (s: WeekSession, exerciseId?: string) =>
+  s.set_logs
+    .filter((x) => !exerciseId || x.exercise_id === exerciseId)
+    .map((x) => ({ session_id: s.id, exercise_id: x.exercise_id, set_number: x.set_number, weight: x.weight, reps: x.reps }));
+const statusRows = (s: WeekSession, exerciseId?: string) =>
+  s.session_exercise_status
+    .filter((x) => !exerciseId || x.exercise_id === exerciseId)
+    .map((x) => ({ session_id: s.id, exercise_id: x.exercise_id, status: x.status }));
+
+async function must(q: PromiseLike<{ error: { message: string } | null }>) {
+  const { error } = await q;
+  if (error) throw new Error(error.message);
+}
 
 /**
  * Every logged workout, grouped into numbered weeks. Week 1 starts on the date of the
@@ -71,7 +98,7 @@ function Weeks() {
         await supabase
           .from("workout_sessions")
           .select(
-            "id,day_name,session_date,started_at,set_logs(exercise_id,set_number,weight,reps,exercises(name)),session_exercise_status(status,exercises(name))",
+            "id,day_name,session_date,started_at,completed_at,routine_day_id,set_logs(exercise_id,set_number,weight,reps,exercises(name)),session_exercise_status(exercise_id,status,exercises(name))",
           )
           .order("session_date", { ascending: false })
           .order("started_at", { ascending: false })
@@ -81,19 +108,104 @@ function Weeks() {
     },
   });
 
+  const qc = useQueryClient();
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [confirming, setConfirming] = useState<WeekSession | null>(null);
+  const refresh = () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: ["history"] }),
+      qc.invalidateQueries({ queryKey: ["last"] }),
+      qc.invalidateQueries({ queryKey: ["sessions-recent"] }),
+    ]);
+
+  /** Puts a deleted day back exactly as it was. */
+  const restoreDay = async (s: WeekSession) => {
+    await must(supabase.from("workout_sessions").insert(sessionRow(s)));
+    if (s.set_logs.length) await must(supabase.from("set_logs").insert(setRows(s)));
+    if (s.session_exercise_status.length) await must(supabase.from("session_exercise_status").insert(statusRows(s)));
+  };
+
+  const removeExercise = useMutation({
+    mutationFn: async ({ session, exerciseId, name }: { session: WeekSession; exerciseId: string; name: string }) => {
+      const others = new Set(
+        [...session.set_logs, ...session.session_exercise_status].map((x) => x.exercise_id).filter((id) => id !== exerciseId),
+      );
+      // Removing the last exercise leaves an empty day, so the day goes too.
+      const emptiesDay = others.size === 0;
+      if (emptiesDay) {
+        await must(supabase.from("workout_sessions").delete().eq("id", session.id));
+      } else {
+        await must(supabase.from("set_logs").delete().eq("session_id", session.id).eq("exercise_id", exerciseId));
+        await must(supabase.from("session_exercise_status").delete().eq("session_id", session.id).eq("exercise_id", exerciseId));
+      }
+      await refresh();
+      setToast({
+        id: Date.now(),
+        message: emptiesDay
+          ? `${name} removed. ${session.day_name} had nothing left, so the day was removed too.`
+          : `${name} removed from ${session.day_name}.`,
+        undo: async () => {
+          if (emptiesDay) {
+            await restoreDay(session);
+          } else {
+            const sets = setRows(session, exerciseId);
+            const statuses = statusRows(session, exerciseId);
+            if (sets.length) await must(supabase.from("set_logs").insert(sets));
+            if (statuses.length) await must(supabase.from("session_exercise_status").insert(statuses));
+          }
+          await refresh();
+        },
+      });
+    },
+  });
+
+  const removeDay = useMutation({
+    mutationFn: async (session: WeekSession) => {
+      await must(supabase.from("workout_sessions").delete().eq("id", session.id));
+      await refresh();
+      setConfirming(null);
+      setToast({
+        id: Date.now(),
+        message: `${session.day_name} on ${shortDate(session.session_date)} deleted.`,
+        undo: async () => {
+          await restoreDay(session);
+          await refresh();
+        },
+      });
+    },
+  });
+
   if (q.isLoading) return <SkeletonRows rows={5} />;
   if (q.error) return <ErrorNote error={q.error} retry={() => q.refetch()} />;
   const { start, sessions } = q.data!;
+  const overlays = (
+    <>
+      <UndoToast toast={toast} onClose={() => setToast(null)} />
+      <ConfirmDeleteDay
+        session={confirming}
+        busy={removeDay.isPending}
+        error={removeDay.error}
+        onCancel={() => {
+          setConfirming(null);
+          removeDay.reset();
+        }}
+        onConfirm={() => confirming && removeDay.mutate(confirming)}
+      />
+    </>
+  );
   if (!start || sessions.length === 0) {
     return (
-      <div className="rounded-lg bg-surface p-5">
+      <>
+        {overlays}
+        <div className="rounded-lg bg-surface p-5">
         <p className="text-ink-2">
           Finished workouts collect here, a week at a time. Week 1 starts the day you log your first one.
         </p>
         <LinkButton href="/workout" variant="primary" className="mt-4">
           Go to workout
         </LinkButton>
-      </div>
+        </div>
+      </>
     );
   }
 
@@ -108,6 +220,8 @@ function Weeks() {
 
   return (
     <div className="space-y-3">
+      {overlays}
+      {removeExercise.error ? <ErrorNote error={removeExercise.error} /> : null}
       {ordered.map(([week, list], i) => {
         const from = addDays(start, (week - 1) * 7);
         const sets = list.reduce((n, s) => n + s.set_logs.length, 0);
@@ -129,7 +243,13 @@ function Weeks() {
             </summary>
             <div className="divide-y divide-line border-t border-line">
               {[...list].reverse().map((s) => (
-                <SessionBlock key={s.id} session={s} />
+                <SessionBlock
+                  key={s.id}
+                  session={s}
+                  busy={removeExercise.isPending}
+                  onRemoveExercise={(exerciseId, name) => removeExercise.mutate({ session: s, exerciseId, name })}
+                  onRemoveDay={() => setConfirming(s)}
+                />
               ))}
             </div>
           </details>
@@ -142,14 +262,30 @@ function Weeks() {
   );
 }
 
-function SessionBlock({ session }: { session: WeekSession }) {
-  const byExercise = new Map<string, { name: string; sets: WeekSession["set_logs"] }>();
+function SessionBlock({
+  session,
+  busy,
+  onRemoveExercise,
+  onRemoveDay,
+}: {
+  session: WeekSession;
+  busy: boolean;
+  onRemoveExercise: (exerciseId: string, name: string) => void;
+  onRemoveDay: () => void;
+}) {
+  // One line per exercise: its sets, or the skipped / injury flag if that is all there is.
+  const lines = new Map<string, { name: string; sets: WeekSession["set_logs"]; status: "skipped" | "injury" | null }>();
   for (const set of session.set_logs) {
-    const entry = byExercise.get(set.exercise_id) ?? { name: set.exercises.name, sets: [] };
-    entry.sets.push(set);
-    byExercise.set(set.exercise_id, entry);
+    const line = lines.get(set.exercise_id) ?? { name: set.exercises.name, sets: [], status: null };
+    line.sets.push(set);
+    lines.set(set.exercise_id, line);
   }
-  const count = byExercise.size + session.session_exercise_status.length;
+  for (const st of session.session_exercise_status) {
+    const line = lines.get(st.exercise_id) ?? { name: st.exercises.name, sets: [], status: null };
+    line.status = st.status;
+    lines.set(st.exercise_id, line);
+  }
+
   return (
     <details className="group/day">
       <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-4 py-2.5 select-none [&::-webkit-details-marker]:hidden">
@@ -159,36 +295,156 @@ function SessionBlock({ session }: { session: WeekSession }) {
         </span>
         <span className="flex items-center gap-2 text-sm text-ink-2">
           <span className="num">
-            {count} {count === 1 ? "exercise" : "exercises"}
+            {lines.size} {lines.size === 1 ? "exercise" : "exercises"}
           </span>
           <ChevronRight size={16} aria-hidden className="transition-transform duration-200 group-open/day:rotate-90" />
         </span>
       </summary>
-      <ul className="space-y-1.5 px-4 pt-0.5 pb-4">
-        {[...byExercise.entries()].map(([id, ex]) => (
-          <li key={id} className="flex flex-wrap items-baseline justify-between gap-x-4">
-            <Link href={`/history?exercise=${id}`} className="text-ink-2 underline-offset-4 hover:text-ink hover:underline">
-              {ex.name}
+      <ul className="pr-1.5 pl-4">
+        {[...lines.entries()].map(([id, line]) => (
+          <li key={id} className="flex items-center gap-2 py-0.5">
+            <Link href={`/history?exercise=${id}`} className="min-w-0 flex-1 truncate text-ink-2 underline-offset-4 hover:text-ink hover:underline">
+              {line.name}
             </Link>
             <span className="num text-right">
-              {[...ex.sets]
-                .sort((a, b) => a.set_number - b.set_number)
-                .map((x) => `${num(Number(x.weight), 2)} × ${x.reps}`)
-                .join(",  ")}
+              {line.sets.length
+                ? [...line.sets]
+                    .sort((a, b) => a.set_number - b.set_number)
+                    .map((x) => `${num(Number(x.weight), 2)} × ${x.reps}`)
+                    .join(",  ")
+                : null}
+              {line.status ? (
+                <span className="ml-2 text-sm font-semibold text-warn">{line.status === "injury" ? "Injury" : "Skipped"}</span>
+              ) : null}
             </span>
+            <Button
+              variant="quiet"
+              size="icon-sm"
+              aria-label={`Delete ${line.name} from ${session.day_name}, ${shortDate(session.session_date)}`}
+              disabled={busy}
+              onClick={() => onRemoveExercise(id, line.name)}
+            >
+              <X size={16} aria-hidden />
+            </Button>
           </li>
         ))}
-        {session.session_exercise_status.map((st) => (
-          <li key={st.exercises.name} className="flex items-baseline justify-between gap-4">
-            <span className="text-ink-2">{st.exercises.name}</span>
-            <span className="text-sm font-semibold text-warn">{st.status === "injury" ? "Injury" : "Skipped"}</span>
-          </li>
-        ))}
-        {byExercise.size === 0 && session.session_exercise_status.length === 0 ? (
-          <li className="text-sm text-ink-3">Nothing was logged.</li>
-        ) : null}
+        {lines.size === 0 ? <li className="py-2 text-sm text-ink-3">Nothing was logged.</li> : null}
       </ul>
+      <div className="px-2.5 pt-1 pb-3">
+        <Button variant="danger" size="sm" onClick={onRemoveDay}>
+          <Trash2 size={15} aria-hidden />
+          Delete this day
+        </Button>
+      </div>
     </details>
+  );
+}
+
+/** A note in the bottom corner after a delete, with a few seconds to take it back. */
+function UndoToast({ toast, onClose }: { toast: Toast | null; onClose: () => void }) {
+  const [state, setState] = useState<{ id: number; busy: boolean; error: string | null }>({ id: 0, busy: false, error: null });
+  const busy = state.id === toast?.id && state.busy;
+  const error = state.id === toast?.id ? state.error : null;
+
+  useEffect(() => {
+    if (!toast || busy || error) return;
+    const timer = setTimeout(onClose, 7000);
+    return () => clearTimeout(timer);
+  }, [toast, busy, error, onClose]);
+
+  if (!toast) return null;
+  // Rendered on the page body so it stays pinned to the corner of the screen
+  // whatever is animating or scrolling underneath.
+  return createPortal(
+    <div
+      key={toast.id}
+      role="status"
+      className="anim-in fixed inset-x-4 bottom-[calc(5.75rem+env(safe-area-inset-bottom))] z-30 mx-auto flex max-w-sm items-center gap-2 rounded-lg bg-ink py-2 pr-2 pl-4 text-sm font-medium text-bg shadow-float md:inset-x-auto md:right-6 md:bottom-6 md:mx-0"
+    >
+      <span className="min-w-0 flex-1">{error ?? toast.message}</span>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={async () => {
+          setState({ id: toast.id, busy: true, error: null });
+          try {
+            await toast.undo();
+            onClose();
+          } catch {
+            setState({ id: toast.id, busy: false, error: "Could not undo that. Check your connection and try again." });
+          }
+        }}
+        className="h-9 shrink-0 rounded-full bg-bg px-3.5 font-bold text-ink transition-opacity duration-150 hover:opacity-85 disabled:opacity-50"
+      >
+        {busy ? "Undoing…" : "Undo"}
+      </button>
+      <button type="button" aria-label="Dismiss" onClick={onClose} className="flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-bg/15">
+        <X size={16} aria-hidden />
+      </button>
+    </div>,
+    document.body,
+  );
+}
+
+function ConfirmDeleteDay({
+  session,
+  busy,
+  error,
+  onCancel,
+  onConfirm,
+}: {
+  session: WeekSession | null;
+  busy: boolean;
+  error: unknown;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (session && !el.open) el.showModal();
+    if (!session && el.open) el.close();
+  }, [session]);
+
+  const exercises = session ? new Set([...session.set_logs, ...session.session_exercise_status].map((x) => x.exercise_id)).size : 0;
+  return (
+    <dialog
+      ref={ref}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) onCancel();
+      }}
+      onClick={(e) => {
+        if (e.target === ref.current && !busy) onCancel();
+      }}
+      aria-labelledby="delete-day-title"
+      className="m-auto w-[min(24rem,calc(100vw-2rem))] rounded-lg bg-surface p-0 text-ink shadow-float backdrop:bg-black/55 open:animate-[rise-in_240ms_var(--ease-out-expo)]"
+    >
+      {session ? (
+        <div className="p-5">
+          <h2 id="delete-day-title" className="text-xl font-bold">
+            Delete {session.day_name}?
+          </h2>
+          <p className="mt-2 text-ink-2">
+            This removes the whole workout from {shortDate(session.session_date)}, including {exercises}{" "}
+            {exercises === 1 ? "exercise" : "exercises"} and {session.set_logs.length} logged{" "}
+            {session.set_logs.length === 1 ? "set" : "sets"}.
+          </p>
+          <div className="mt-3">
+            <ErrorNote error={error} />
+          </div>
+          <div className="mt-5 flex gap-2">
+            <Button className="flex-1" onClick={onCancel} disabled={busy} autoFocus>
+              Keep it
+            </Button>
+            <Button className="flex-1 bg-bad text-bg hover:bg-bad hover:opacity-85" onClick={onConfirm} disabled={busy}>
+              {busy ? "Deleting…" : "Delete day"}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </dialog>
   );
 }
 
