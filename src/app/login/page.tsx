@@ -157,7 +157,7 @@ export default function LoginPage() {
           ) : null}
 
           {notice ? (
-            <p role="status" className="rounded-md bg-surface-2 px-3 py-2.5 text-sm">
+            <p role="status" className="rounded-md bg-surface-2 px-3.5 py-3 text-sm">
               {notice}
             </p>
           ) : null}

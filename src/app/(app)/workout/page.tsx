@@ -41,7 +41,7 @@ export default function WorkoutPage() {
     return (
       <>
         <PageHeader title="Workout" />
-        <div className="rounded-lg border border-dashed border-line-strong p-5">
+        <div className="rounded-lg bg-surface p-5">
           <h2 className="text-lg font-semibold">Set up your split first</h2>
           <p className="mt-1 text-ink-2">
             Name your training days, add the exercises you do on each, and set how many sets and reps you aim for.
@@ -79,7 +79,7 @@ export default function WorkoutPage() {
   return (
     <>
       <PageHeader title="Workout">
-        <LinkButton href="/routine" variant="quiet" size="sm">
+        <LinkButton href="/routine" size="sm">
           <SlidersHorizontal size={16} aria-hidden />
           Edit split
         </LinkButton>
@@ -116,17 +116,17 @@ export default function WorkoutPage() {
       </div>
 
       {finished ? (
-        <p role="status" className="anim-in mb-4 flex items-center gap-2 rounded-md bg-surface-2 px-3 py-2.5 text-sm font-medium">
+        <p role="status" className="anim-in mb-4 flex items-center gap-2 rounded-md bg-surface-2 px-3.5 py-3 text-sm font-medium">
           <Check size={16} aria-hidden /> {finished} logged. Next up is {days.find((d) => d.id === nextId)?.name}.
         </p>
       ) : null}
 
       {day.is_rest ? (
-        <p className="rounded-lg border border-dashed border-line-strong p-5 text-ink-2">
+        <p className="rounded-lg bg-surface p-5 text-ink-2">
           Rest day. Pick another day above if you are training anyway.
         </p>
       ) : day.routine_day_exercises.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-line-strong p-5">
+        <div className="rounded-lg bg-surface p-5">
           <p className="text-ink-2">{day.name} has no exercises yet.</p>
           <LinkButton href="/routine" className="mt-3">
             Add exercises
@@ -373,7 +373,7 @@ function ExerciseCard({
           aria-label={`Status for ${rde.exercises.name}`}
           value={status ?? ""}
           onChange={(e) => onStatus((e.target.value || null) as ExerciseStatus | null)}
-          className={`h-9 shrink-0 rounded-full border-0 bg-surface-2 px-3 text-sm font-semibold ${
+          className={`h-9 shrink-0 rounded-full border-0 bg-surface-2 pl-3.5 text-sm font-semibold ${
             status ? "text-warn" : "text-ink-2"
           }`}
         >
@@ -389,11 +389,10 @@ function ExerciseCard({
         </p>
       ) : (
         <>
-          <div aria-hidden className="grid grid-cols-[2rem_1fr_1fr_1.5rem] gap-2 px-4 text-xs font-semibold text-ink-2">
+          <div aria-hidden className="grid grid-cols-[1.5rem_1fr_1fr] gap-2 px-4 text-xs font-semibold text-ink-2">
             <span>Set</span>
             <span>Weight, lb</span>
             <span>Reps</span>
-            <span />
           </div>
           <ol className="px-4 pt-1 pb-1">
             {Array.from({ length: rows }, (_, i) => {
@@ -412,8 +411,8 @@ function ExerciseCard({
               );
             })}
           </ol>
-          <div className="px-2.5 pb-2.5">
-            <Button variant="quiet" size="sm" onClick={() => setRows(rows + 1)} disabled={rows >= 20}>
+          <div className="px-4 pt-1 pb-4">
+            <Button size="sm" onClick={() => setRows(rows + 1)} disabled={rows >= 20}>
               <Plus size={16} aria-hidden />
               Add set
             </Button>
@@ -473,7 +472,7 @@ function SetRow({
   }
 
   return (
-    <li className={`grid grid-cols-[2rem_1fr_1fr_1.5rem] items-center gap-2 py-1 ${added ? "anim-in" : ""}`}>
+    <li className={`grid grid-cols-[1.5rem_1fr_1fr] items-center gap-2 py-1 ${added ? "anim-in" : ""}`}>
       <span className="num text-base font-medium text-ink-2">{n}</span>
       <input
         className={cell}
@@ -485,24 +484,26 @@ function SetRow({
         onChange={(e) => setWeight(e.target.value.replace(/[^\d.]/g, ""))}
         onBlur={() => commit(weight, reps)}
       />
-      <input
-        className={cell}
-        inputMode="numeric"
-        enterKeyHint="done"
-        aria-label={`${name}, set ${n}, reps${ghost ? `, last time ${ghost.reps}` : ""}`}
-        placeholder={ghost ? String(ghost.reps) : "—"}
-        value={reps}
-        onChange={(e) => setReps(e.target.value.replace(/\D/g, ""))}
-        onBlur={() => commit(weight, reps)}
-      />
-      <span className="flex justify-center">
-        {delta === "up" ? (
-          <ArrowUp size={18} className="anim-pop text-good" aria-label="Better than last time" />
-        ) : delta === "same" ? (
-          <Equal size={18} className="anim-pop text-ink-3" aria-label="Same as last time" />
-        ) : delta === "down" ? (
-          <ArrowDown size={18} className="anim-pop text-warn" aria-label="Below last time" />
-        ) : null}
+      <span className="relative">
+        <input
+          className={`${cell} ${delta ? "pr-9" : ""}`}
+          inputMode="numeric"
+          enterKeyHint="done"
+          aria-label={`${name}, set ${n}, reps${ghost ? `, last time ${ghost.reps}` : ""}`}
+          placeholder={ghost ? String(ghost.reps) : "—"}
+          value={reps}
+          onChange={(e) => setReps(e.target.value.replace(/\D/g, ""))}
+          onBlur={() => commit(weight, reps)}
+        />
+        <span className="pointer-events-none absolute top-1/2 right-3 flex -translate-y-1/2">
+          {delta === "up" ? (
+            <ArrowUp size={18} className="anim-pop text-good" aria-label="Better than last time" />
+          ) : delta === "same" ? (
+            <Equal size={18} className="anim-pop text-ink-3" aria-label="Same as last time" />
+          ) : delta === "down" ? (
+            <ArrowDown size={18} className="anim-pop text-warn" aria-label="Below last time" />
+          ) : null}
+        </span>
       </span>
     </li>
   );

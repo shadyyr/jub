@@ -68,9 +68,9 @@ export function Field({
 
 export function PageHeader({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    <header className="mb-5 flex min-h-11 items-center justify-between gap-3">
+    <header className="mb-5 flex min-h-12 items-center justify-between gap-3">
       <h1 className="text-3xl font-bold">{title}</h1>
-      {children ? <div className="flex items-center gap-1">{children}</div> : null}
+      {children ? <div className="flex items-center gap-1.5">{children}</div> : null}
     </header>
   );
 }
@@ -86,7 +86,7 @@ export function ErrorNote({ error, retry }: { error: unknown; retry?: () => void
   if (!error) return null;
   const message = error instanceof Error ? error.message : String(error);
   return (
-    <div role="alert" className="flex items-center justify-between gap-3 rounded-md bg-bad-soft px-3 py-2.5 text-sm text-bad">
+    <div role="alert" className="flex items-center justify-between gap-3 rounded-md bg-bad-soft px-3.5 py-3 text-sm text-bad">
       <span>{message}</span>
       {retry ? (
         <button type="button" onClick={retry} className="font-medium underline underline-offset-2">

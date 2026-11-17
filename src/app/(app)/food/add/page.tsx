@@ -40,9 +40,9 @@ function AddFood() {
 
   return (
     <>
-      <header className="mb-5 flex min-h-11 items-center gap-1">
-        <LinkButton href={back} variant="quiet" size="icon" aria-label="Back to diary" className="-ml-2.5">
-          <ArrowLeft size={20} aria-hidden />
+      <header className="mb-5 flex min-h-12 items-center gap-3">
+        <LinkButton href={back} size="icon-sm" aria-label="Back to diary">
+          <ArrowLeft size={18} aria-hidden />
         </LinkButton>
         <h1 className="text-2xl font-bold">Add food</h1>
         <span className="ml-auto text-sm text-ink-2">{dayLabel(date)}</span>
@@ -90,7 +90,7 @@ function FoodList({ foods, onPick }: { foods: FoodDraft[]; onPick: (f: FoodDraft
             <button
               type="button"
               onClick={() => onPick(f)}
-              className="flex min-h-14 w-full items-center gap-3 px-3 py-2 text-left transition-colors duration-150 hover:bg-surface-2"
+              className="flex min-h-16 w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 hover:bg-surface-2"
             >
               <span className="min-w-0 flex-1">
                 <span className="block truncate font-medium">{f.name}</span>
@@ -206,7 +206,7 @@ function ScanTab({ onPick, onUnknown }: { onPick: (f: FoodDraft) => void; onUnkn
   return (
     <div className="space-y-4">
       {lookup.isPending ? (
-        <div className="flex aspect-[4/3] items-center justify-center rounded-lg border border-line bg-surface text-ink-2">
+        <div className="flex aspect-[4/3] items-center justify-center rounded-lg bg-surface text-ink-2">
           Looking up {lookup.variables}…
         </div>
       ) : unknown || lookup.error ? null : (
@@ -214,7 +214,7 @@ function ScanTab({ onPick, onUnknown }: { onPick: (f: FoodDraft) => void; onUnkn
       )}
 
       {unknown ? (
-        <div className="rounded-lg border border-line-strong bg-surface p-4">
+        <div className="rounded-lg bg-surface p-5">
           <p className="font-medium">
             No nutrition data for <span className="num">{unknown}</span>
           </p>
@@ -429,7 +429,7 @@ function Confirm({
         <p className="text-ink-2">{[food.brand, `per ${food.serving_label}`].filter(Boolean).join(" · ")}</p>
       </div>
 
-      <dl className="grid grid-cols-4 divide-x divide-line rounded-lg border border-line bg-surface">
+      <dl className="grid grid-cols-4 divide-x divide-line rounded-lg bg-surface">
         {(
           [
             ["Calories", food.kcal * servings, ""],

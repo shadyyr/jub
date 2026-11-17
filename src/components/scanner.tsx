@@ -87,7 +87,7 @@ export function Scanner({ onDetected }: { onDetected: (code: string) => void }) 
 
   if (error) {
     return (
-      <p role="alert" className="rounded-lg border border-line-strong bg-surface px-3 py-3 text-sm text-ink-2">
+      <p role="alert" className="rounded-md bg-surface-2 px-3.5 py-3 text-sm text-ink-2">
         {error}
       </p>
     );

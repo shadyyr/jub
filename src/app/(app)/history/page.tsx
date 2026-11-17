@@ -330,8 +330,8 @@ function SessionBlock({
         ))}
         {lines.size === 0 ? <li className="py-2 text-sm text-ink-3">Nothing was logged.</li> : null}
       </ul>
-      <div className="px-2.5 pt-1 pb-3">
-        <Button variant="danger" size="sm" onClick={onRemoveDay}>
+      <div className="px-4 pt-2 pb-4">
+        <Button variant="danger" size="sm" className="bg-bad-soft" onClick={onRemoveDay}>
           <Trash2 size={15} aria-hidden />
           Delete this day
         </Button>
@@ -460,7 +460,7 @@ function ExerciseList() {
       {exercises.isLoading ? (
         <SkeletonRows rows={6} />
       ) : exercises.data?.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-line-strong p-5">
+        <div className="rounded-lg bg-surface p-5">
           <p className="text-ink-2">
             Each exercise in your split gets a page here with every set you have logged and how the weight has moved.
           </p>
@@ -486,7 +486,7 @@ function ExerciseList() {
                 <li key={e.id}>
                   <Link
                     href={`/history?exercise=${e.id}`}
-                    className="flex min-h-12 items-center justify-between gap-3 px-3 font-medium transition-colors duration-150 hover:bg-surface-2"
+                    className="flex min-h-14 items-center justify-between gap-3 px-4 font-medium transition-colors duration-150 hover:bg-surface-2"
                   >
                     {e.name}
                     <ChevronRight size={18} className="text-ink-3" aria-hidden />
@@ -548,9 +548,9 @@ function ExerciseHistory({ id }: { id: string }) {
 
   return (
     <>
-      <header className="mb-5 flex min-h-11 items-center gap-1">
-        <LinkButton href="/history" variant="quiet" size="icon" aria-label="All exercises" className="-ml-2.5">
-          <ArrowLeft size={20} aria-hidden />
+      <header className="mb-5 flex min-h-12 items-center gap-3">
+        <LinkButton href="/history" size="icon-sm" aria-label="All exercises">
+          <ArrowLeft size={18} aria-hidden />
         </LinkButton>
         <h1 className="text-2xl font-bold">{name}</h1>
       </header>
@@ -560,7 +560,7 @@ function ExerciseHistory({ id }: { id: string }) {
       {history.isLoading ? (
         <SkeletonRows rows={5} />
       ) : sessions.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-line-strong p-5 text-ink-2">
+        <p className="rounded-lg bg-surface p-5 text-ink-2">
           No sets logged for {name} yet. They show up here after your first session.
         </p>
       ) : (
@@ -585,7 +585,7 @@ function ExerciseHistory({ id }: { id: string }) {
           <Panel>
             <ul className="divide-y divide-line">
               {sessions.map((s) => (
-                <li key={s.id} className="flex items-baseline gap-4 px-3 py-3">
+                <li key={s.id} className="flex items-baseline gap-4 px-4 py-3.5">
                   <div className="w-28 shrink-0">
                     <div className="font-medium">{shortDate(s.date)}</div>
                     <div className="text-sm text-ink-2">{s.day}</div>

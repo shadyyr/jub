@@ -48,15 +48,15 @@ function Diary() {
     <>
       <PageHeader title={dayLabel(date)}>
         {date !== today ? (
-          <Button variant="quiet" size="sm" onClick={() => go(today)}>
+          <Button size="sm" onClick={() => go(today)}>
             Today
           </Button>
         ) : null}
-        <Button variant="quiet" size="icon" aria-label="Previous day" onClick={() => go(addDays(date, -1))}>
-          <ChevronLeft size={20} aria-hidden />
+        <Button size="icon-sm" aria-label="Previous day" onClick={() => go(addDays(date, -1))}>
+          <ChevronLeft size={18} aria-hidden />
         </Button>
-        <Button variant="quiet" size="icon" aria-label="Next day" onClick={() => go(addDays(date, 1))}>
-          <ChevronRight size={20} aria-hidden />
+        <Button size="icon-sm" aria-label="Next day" onClick={() => go(addDays(date, 1))}>
+          <ChevronRight size={18} aria-hidden />
         </Button>
       </PageHeader>
 
@@ -77,7 +77,7 @@ function Diary() {
                 </h2>
                 <LinkButton
                   href={`/food/add?date=${date}&meal=${meal.id}`}
-                  variant="quiet"
+                  variant="secondary"
                   size="sm"
                   aria-label={`Add food to ${meal.label}`}
                 >
@@ -256,7 +256,7 @@ function EntryRow({ entry, open, onToggle }: { entry: FoodEntry; open: boolean; 
         </form>
       ) : null}
       {save.error || remove.error ? (
-        <div className="px-3 pb-3">
+        <div className="px-4 pb-3">
           <ErrorNote error={save.error ?? remove.error} />
         </div>
       ) : null}

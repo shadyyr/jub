@@ -36,9 +36,9 @@ export default function RoutinePage() {
   });
 
   const header = (
-    <header className="mb-5 flex min-h-11 items-center gap-1">
-      <LinkButton href="/workout" variant="quiet" size="icon" aria-label="Back to workout" className="-ml-2.5">
-        <ArrowLeft size={20} aria-hidden />
+    <header className="mb-5 flex min-h-12 items-center gap-3">
+      <LinkButton href="/workout" size="icon-sm" aria-label="Back to workout">
+        <ArrowLeft size={18} aria-hidden />
       </LinkButton>
       <h1 className="text-2xl font-bold">Your split</h1>
     </header>
@@ -153,7 +153,7 @@ function NewRoutine({
         {TEMPLATES.map((t) => (
           <label
             key={t.id}
-            className={`flex min-h-12 cursor-pointer items-center gap-3 rounded-md border px-3 transition-colors duration-150 ${
+            className={`flex min-h-12 cursor-pointer items-center gap-3 rounded-md border px-4 transition-colors duration-150 ${
               template === t.id ? "border-ink bg-surface" : "border-transparent bg-surface-2 hover:bg-surface-3"
             }`}
           >
@@ -225,7 +225,7 @@ function RoutineEditor({
           />
         </Field>
         {routine.is_active ? (
-          <span className="flex h-11 items-center rounded-md bg-surface-2 px-3 text-sm font-medium">In use</span>
+          <span className="flex h-12 items-center rounded-full bg-surface-2 px-4 text-sm font-semibold">In use</span>
         ) : (
           <Button
             variant="primary"
@@ -243,7 +243,7 @@ function RoutineEditor({
       </div>
 
       {days.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-line-strong p-4 text-ink-2">
+        <p className="rounded-lg bg-surface p-5 text-ink-2">
           No days yet. Add your first training day below.
         </p>
       ) : null}
@@ -322,7 +322,7 @@ function RoutineEditor({
             </Button>
           </div>
         ) : (
-          <Button variant="danger" size="sm" onClick={() => setConfirmDelete(true)}>
+          <Button variant="danger" size="sm" className="bg-bad-soft" onClick={() => setConfirmDelete(true)}>
             <Trash2 size={16} aria-hidden />
             Delete this split
           </Button>
@@ -385,7 +385,7 @@ function DayEditor({
 
   return (
     <Panel>
-      <div className="flex items-center gap-1 px-2 pt-2">
+      <div className="flex items-center gap-1 px-2 pt-2 pr-1.5">
         <input
           aria-label="Day name"
           className="h-10 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 text-lg font-semibold font-bold hover:bg-surface-2 focus:border-ink focus:bg-surface-2 focus:outline-none"
@@ -416,7 +416,7 @@ function DayEditor({
       </div>
 
       {day.is_rest ? (
-        <p className="px-3 py-3 text-sm text-ink-2">Rest day. It is skipped when working out what comes next.</p>
+        <p className="px-4 pt-1 pb-4 text-sm text-ink-2">Rest day. It is skipped when working out what comes next.</p>
       ) : (
         <>
           {items.length ? (
@@ -432,10 +432,10 @@ function DayEditor({
               ))}
             </ul>
           ) : (
-            <p className="px-3 pt-3 text-sm text-ink-2">No exercises yet.</p>
+            <p className="px-4 pt-2 text-sm text-ink-2">No exercises yet.</p>
           )}
           <form
-            className="flex gap-2 p-3"
+            className="flex gap-2 p-4"
             onSubmit={(e) => {
               e.preventDefault();
               addExercise();
@@ -500,8 +500,8 @@ function ExerciseEditor({
     set(e.target.value.replace(/\D/g, ""));
 
   return (
-    <li className="px-3 py-3">
-      <div className="flex items-center gap-1">
+    <li className="px-4 py-3">
+      <div className="-mr-2.5 flex items-center gap-1">
         <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
         <Button variant="quiet" size="icon-sm" aria-label={`Move ${name} up`} disabled={!onUp} onClick={onUp}>
           <ArrowUp size={16} aria-hidden />

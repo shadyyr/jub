@@ -17,9 +17,9 @@ export default function ImportPage() {
 
   return (
     <>
-      <header className="mb-5 flex min-h-11 items-center gap-1">
-        <LinkButton href="/settings" variant="quiet" size="icon" aria-label="Back to settings" className="-ml-2.5">
-          <ArrowLeft size={20} aria-hidden />
+      <header className="mb-5 flex min-h-12 items-center gap-3">
+        <LinkButton href="/settings" size="icon-sm" aria-label="Back to settings">
+          <ArrowLeft size={18} aria-hidden />
         </LinkButton>
         <h1 className="text-2xl font-bold">Import workouts</h1>
       </header>
