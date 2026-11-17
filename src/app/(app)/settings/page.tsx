@@ -3,7 +3,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { applyTheme, readTheme, useAuth, type ThemeChoice } from "@/components/providers";
-import { Button, ErrorNote, PageHeader, Segmented, SkeletonRows, inputClass } from "@/components/ui";
+import { Button, ErrorNote, LinkButton, PageHeader, Segmented, SkeletonRows, inputClass } from "@/components/ui";
 import { useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import type { Profile } from "@/lib/types";
@@ -46,6 +46,8 @@ export default function SettingsPage() {
         <p className="mb-4 text-ink-2">Signed in as {user?.email}</p>
         <Button onClick={() => supabase.auth.signOut()}>Sign out</Button>
       </section>
+
+      <DeleteAccount email={user?.email ?? ""} />
     </>
   );
 }
@@ -109,12 +111,86 @@ function GoalsForm({ profile }: { profile: Profile }) {
       <div className="mt-3">
         <ErrorNote error={save.error} />
       </div>
-      <div className="mt-4 flex items-center gap-3">
+      <div className="mt-4 flex flex-wrap items-center gap-2">
         <Button type="submit" variant="primary" disabled={!valid || !dirty || save.isPending}>
           {save.isPending ? "Saving…" : "Save goals"}
         </Button>
+        <LinkButton href="/onboarding">Work them out for me</LinkButton>
         {saved && !dirty ? <span role="status" className="text-sm text-ink-2">Saved.</span> : null}
       </div>
     </form>
+  );
+}
+
+function DeleteAccount({ email }: { email: string }) {
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState("");
+  const matches = typed.trim().toLowerCase() === "delete";
+
+  const remove = useMutation({
+    mutationFn: async () => {
+      const { error } = await supabase.rpc("delete_own_account");
+      if (error) throw new Error(error.message);
+      // The account no longer exists, so only the copy of the session on this device is left to clear.
+      await supabase.auth.signOut({ scope: "local" });
+    },
+  });
+
+  return (
+    <section aria-labelledby="delete" className="mt-10 border-t border-line pt-8">
+      <h2 id="delete" className="mb-1 text-lg font-bold">Delete account</h2>
+      <p className="mb-4 text-ink-2">
+        Removes your account and everything in it: food diary, saved foods, splits, and every logged workout. This cannot
+        be undone.
+      </p>
+      {open ? (
+        <form
+          className="rounded-lg bg-surface p-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (matches) remove.mutate();
+          }}
+        >
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-semibold">
+              Type <span className="text-bad">delete</span> to permanently remove {email}
+            </span>
+            <input
+              className={inputClass}
+              autoFocus
+              autoCapitalize="none"
+              autoComplete="off"
+              spellCheck={false}
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+            />
+          </label>
+          <div className="mt-3">
+            <ErrorNote error={remove.error} />
+          </div>
+          <div className="mt-3 flex gap-2">
+            <Button
+              type="submit"
+              disabled={!matches || remove.isPending}
+              className="bg-bad text-bg hover:bg-bad hover:opacity-85"
+            >
+              {remove.isPending ? "Deleting…" : "Delete my account"}
+            </Button>
+            <Button
+              onClick={() => {
+                setOpen(false);
+                setTyped("");
+              }}
+            >
+              Keep my account
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <Button variant="danger" className="bg-bad-soft" onClick={() => setOpen(true)}>
+          Delete account…
+        </Button>
+      )}
+    </section>
   );
 }
