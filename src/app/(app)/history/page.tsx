@@ -5,9 +5,9 @@ import { ArrowLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
-import { ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows, inputClass } from "@/components/ui";
+import { ErrorNote, LinkButton, PageHeader, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
 import { WeightChart, type ChartPoint } from "@/components/weight-chart";
-import { num, shortDate } from "@/lib/format";
+import { addDays, num, parseYmd, shortDate } from "@/lib/format";
 import { useExercises } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 
@@ -21,7 +21,166 @@ export default function HistoryPage() {
 
 function History() {
   const id = useSearchParams().get("exercise");
-  return id ? <ExerciseHistory id={id} /> : <ExerciseList />;
+  return id ? <ExerciseHistory id={id} /> : <Overview />;
+}
+
+function Overview() {
+  const [view, setView] = useState<"weeks" | "exercises">("weeks");
+  return (
+    <>
+      <PageHeader title="History" />
+      <div className="mb-5">
+        <Segmented
+          label="View history by"
+          value={view}
+          onChange={setView}
+          options={[
+            { value: "weeks", label: "By week" },
+            { value: "exercises", label: "By exercise" },
+          ]}
+        />
+      </div>
+      <div key={view} className="anim-in">
+        {view === "weeks" ? <Weeks /> : <ExerciseList />}
+      </div>
+    </>
+  );
+}
+
+type WeekSession = {
+  id: string;
+  day_name: string;
+  session_date: string;
+  started_at: string;
+  set_logs: { exercise_id: string; set_number: number; weight: number; reps: number; exercises: { name: string } }[];
+  session_exercise_status: { status: "skipped" | "injury"; exercises: { name: string } }[];
+};
+
+/**
+ * Every logged workout, grouped into numbered weeks. Week 1 starts on the date of the
+ * first workout ever logged; each week after is the next seven days, with no end.
+ */
+function Weeks() {
+  const q = useQuery({
+    queryKey: ["history", "weeks"],
+    queryFn: async () => {
+      const first = unwrap(
+        await supabase.from("workout_sessions").select("session_date").order("session_date").limit(1),
+      ) as { session_date: string }[];
+      const sessions = unwrap(
+        await supabase
+          .from("workout_sessions")
+          .select(
+            "id,day_name,session_date,started_at,set_logs(exercise_id,set_number,weight,reps,exercises(name)),session_exercise_status(status,exercises(name))",
+          )
+          .order("session_date", { ascending: false })
+          .order("started_at", { ascending: false })
+          .limit(300),
+      ) as unknown as WeekSession[];
+      return { start: first[0]?.session_date ?? null, sessions };
+    },
+  });
+
+  if (q.isLoading) return <SkeletonRows rows={5} />;
+  if (q.error) return <ErrorNote error={q.error} retry={() => q.refetch()} />;
+  const { start, sessions } = q.data!;
+  if (!start || sessions.length === 0) {
+    return (
+      <div className="rounded-lg bg-surface p-5">
+        <p className="text-ink-2">
+          Finished workouts collect here, a week at a time. Week 1 starts the day you log your first one.
+        </p>
+        <LinkButton href="/workout" variant="primary" className="mt-4">
+          Go to workout
+        </LinkButton>
+      </div>
+    );
+  }
+
+  const t0 = parseYmd(start).getTime();
+  const weekOf = (date: string) => Math.floor(Math.round((parseYmd(date).getTime() - t0) / 86_400_000) / 7) + 1;
+  const weeks = new Map<number, WeekSession[]>();
+  for (const s of sessions) {
+    const w = weekOf(s.session_date);
+    weeks.set(w, [...(weeks.get(w) ?? []), s]);
+  }
+  const ordered = [...weeks.entries()].sort((a, b) => b[0] - a[0]);
+
+  return (
+    <div className="space-y-3">
+      {ordered.map(([week, list], i) => {
+        const from = addDays(start, (week - 1) * 7);
+        const sets = list.reduce((n, s) => n + s.set_logs.length, 0);
+        return (
+          <details key={week} open={i === 0} className="group rounded-lg bg-surface">
+            <summary className="flex min-h-16 cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-4 py-3 select-none [&::-webkit-details-marker]:hidden">
+              <span>
+                <span className="block text-lg font-bold">Week {week}</span>
+                <span className="num block text-sm text-ink-2">
+                  {shortDate(from)} to {shortDate(addDays(from, 6))}
+                </span>
+              </span>
+              <span className="flex items-center gap-2 text-sm text-ink-2">
+                <span className="num">
+                  {list.length} {list.length === 1 ? "workout" : "workouts"} · {sets} {sets === 1 ? "set" : "sets"}
+                </span>
+                <ChevronRight size={18} aria-hidden className="transition-transform duration-200 group-open:rotate-90" />
+              </span>
+            </summary>
+            <div className="divide-y divide-line border-t border-line">
+              {[...list].reverse().map((s) => (
+                <SessionBlock key={s.id} session={s} />
+              ))}
+            </div>
+          </details>
+        );
+      })}
+      {sessions.length === 300 ? (
+        <p className="text-sm text-ink-3">Showing your most recent 300 workouts.</p>
+      ) : null}
+    </div>
+  );
+}
+
+function SessionBlock({ session }: { session: WeekSession }) {
+  const byExercise = new Map<string, { name: string; sets: WeekSession["set_logs"] }>();
+  for (const set of session.set_logs) {
+    const entry = byExercise.get(set.exercise_id) ?? { name: set.exercises.name, sets: [] };
+    entry.sets.push(set);
+    byExercise.set(set.exercise_id, entry);
+  }
+  return (
+    <section className="px-4 py-3.5">
+      <h3 className="flex items-baseline justify-between gap-3">
+        <span className="font-bold">{session.day_name}</span>
+        <span className="text-sm text-ink-2">{shortDate(session.session_date)}</span>
+      </h3>
+      <ul className="mt-2 space-y-1.5">
+        {[...byExercise.entries()].map(([id, ex]) => (
+          <li key={id} className="flex flex-wrap items-baseline justify-between gap-x-4">
+            <Link href={`/history?exercise=${id}`} className="text-ink-2 underline-offset-4 hover:text-ink hover:underline">
+              {ex.name}
+            </Link>
+            <span className="num text-right">
+              {[...ex.sets]
+                .sort((a, b) => a.set_number - b.set_number)
+                .map((x) => `${num(Number(x.weight), 2)} × ${x.reps}`)
+                .join(",  ")}
+            </span>
+          </li>
+        ))}
+        {session.session_exercise_status.map((st) => (
+          <li key={st.exercises.name} className="flex items-baseline justify-between gap-4">
+            <span className="text-ink-2">{st.exercises.name}</span>
+            <span className="text-sm font-semibold text-warn">{st.status === "injury" ? "Injury" : "Skipped"}</span>
+          </li>
+        ))}
+        {byExercise.size === 0 && session.session_exercise_status.length === 0 ? (
+          <li className="text-sm text-ink-3">Nothing was logged.</li>
+        ) : null}
+      </ul>
+    </section>
+  );
 }
 
 function ExerciseList() {
@@ -32,7 +191,6 @@ function ExerciseList() {
 
   return (
     <>
-      <PageHeader title="History" />
       <ErrorNote error={exercises.error} retry={() => exercises.refetch()} />
       {exercises.isLoading ? (
         <SkeletonRows rows={6} />
