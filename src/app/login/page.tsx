@@ -6,12 +6,30 @@ import { useAuth } from "@/components/providers";
 import { Button, ErrorNote, Field, inputClass } from "@/components/ui";
 import { isConfigured, supabase } from "@/lib/supabase";
 
+type Mode = "in" | "up";
+
+const COPY: Record<Mode, { tab: string; title: string; blurb: string; submit: string }> = {
+  in: {
+    tab: "Sign in",
+    title: "Welcome back",
+    blurb: "Sign in to pick up your diary and your log where you left them.",
+    submit: "Sign in",
+  },
+  up: {
+    tab: "Create account",
+    title: "New to jub",
+    blurb: "Make an account to start tracking. It takes an email and a password.",
+    submit: "Create account",
+  },
+};
+
 export default function LoginPage() {
   const { user, loading } = useAuth();
   const router = useRouter();
-  const [mode, setMode] = useState<"in" | "up">("in");
+  const [mode, setMode] = useState<Mode>("in");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -20,10 +38,23 @@ export default function LoginPage() {
     if (!loading && user) router.replace("/food");
   }, [loading, user, router]);
 
+  const mismatch = mode === "up" && confirm !== "" && confirm !== password;
+  const copy = COPY[mode];
+
+  function switchTo(next: Mode) {
+    setMode(next);
+    setError(null);
+    setConfirm("");
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!isConfigured) {
       setError("The database is not connected yet. Add the Supabase keys to .env.local.");
+      return;
+    }
+    if (mode === "up" && confirm !== password) {
+      setError("The two passwords do not match.");
       return;
     }
     setBusy(true);
@@ -32,61 +63,105 @@ export default function LoginPage() {
     const res =
       mode === "in"
         ? await supabase.auth.signInWithPassword({ email, password })
-        : await supabase.auth.signUp({ email, password });
+        : await supabase.auth.signUp({ email, password, options: { emailRedirectTo: window.location.origin } });
     setBusy(false);
     if (res.error) {
-      setError(res.error.message);
+      setError(
+        mode === "in" && /invalid login/i.test(res.error.message)
+          ? "That email and password do not match an account. Check them, or create an account."
+          : res.error.message,
+      );
     } else if (mode === "up" && !res.data.session) {
-      setNotice("Check your email for a confirmation link, then sign in here.");
-      setMode("in");
+      setNotice(`Account created. Open the confirmation link we sent to ${email}, then sign in here.`);
+      switchTo("in");
     }
   }
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center px-5 py-10">
       <p className="text-3xl font-bold tracking-tight [font-stretch:70%]">jub</p>
-      <h1 className="mt-6 text-xl font-semibold">{mode === "in" ? "Sign in" : "Create your account"}</h1>
-      <p className="mt-1 text-ink-2">Your food diary and lifting log, synced across your devices.</p>
 
-      <form onSubmit={submit} className="mt-6 space-y-4">
-        <Field label="Email">
-          <input
-            className={inputClass}
-            type="email"
-            autoComplete="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-          />
-        </Field>
-        <Field label="Password" hint={mode === "up" ? "At least 6 characters." : undefined}>
-          <input
-            className={inputClass}
-            type="password"
-            autoComplete={mode === "in" ? "current-password" : "new-password"}
-            required
-            minLength={6}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </Field>
-        {notice ? <p className="rounded-md bg-accent-soft px-3 py-2.5 text-sm">{notice}</p> : null}
-        <ErrorNote error={error} />
-        <Button type="submit" variant="primary" disabled={busy} className="w-full">
-          {busy ? "One moment…" : mode === "in" ? "Sign in" : "Create account"}
-        </Button>
-      </form>
+      {/* The two modes are tabs, so which one you are in is always visible at a glance. */}
+      <div role="tablist" aria-label="Sign in or create an account" className="mt-7 grid grid-cols-2 border-b border-line-strong">
+        {(["in", "up"] as const).map((m) => (
+          <button
+            key={m}
+            type="button"
+            role="tab"
+            id={`tab-${m}`}
+            aria-selected={mode === m}
+            aria-controls="auth-panel"
+            onClick={() => switchTo(m)}
+            className={`-mb-px h-11 border-b-2 text-base font-semibold transition-colors duration-150 ${
+              mode === m ? "border-accent text-ink" : "border-transparent text-ink-2 hover:text-ink"
+            }`}
+          >
+            {COPY[m].tab}
+          </button>
+        ))}
+      </div>
 
-      <button
-        type="button"
-        onClick={() => {
-          setMode(mode === "in" ? "up" : "in");
-          setError(null);
-        }}
-        className="mt-5 self-start text-sm text-ink-2 underline underline-offset-4 hover:text-ink"
-      >
-        {mode === "in" ? "New here? Create an account" : "Already have an account? Sign in"}
-      </button>
+      <div id="auth-panel" role="tabpanel" aria-labelledby={`tab-${mode}`} className="mt-6">
+        <h1 className="text-xl font-semibold">{copy.title}</h1>
+        <p className="mt-1 text-ink-2">{copy.blurb}</p>
+
+        <form onSubmit={submit} className="mt-6 space-y-4">
+          <Field label="Email">
+            <input
+              className={inputClass}
+              type="email"
+              autoComplete="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+          </Field>
+          <Field label={mode === "in" ? "Password" : "Choose a password"} hint={mode === "up" ? "At least 6 characters." : undefined}>
+            <input
+              className={inputClass}
+              type="password"
+              autoComplete={mode === "in" ? "current-password" : "new-password"}
+              required
+              minLength={6}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </Field>
+          {mode === "up" ? (
+            <Field label="Type the password again">
+              <input
+                className={`${inputClass} ${mismatch ? "border-bad focus:border-bad focus:ring-bad/25" : ""}`}
+                type="password"
+                autoComplete="new-password"
+                required
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+                aria-invalid={mismatch}
+                aria-describedby={mismatch ? "confirm-error" : undefined}
+              />
+              {mismatch ? (
+                <span id="confirm-error" className="mt-1 block text-xs text-bad">
+                  This does not match the password above.
+                </span>
+              ) : null}
+            </Field>
+          ) : null}
+
+          {notice ? (
+            <p role="status" className="rounded-md bg-accent-soft px-3 py-2.5 text-sm">
+              {notice}
+            </p>
+          ) : null}
+          <ErrorNote error={error} />
+
+          <Button type="submit" variant="primary" disabled={busy || mismatch} className="w-full">
+            {busy ? "One moment…" : copy.submit}
+          </Button>
+          {mode === "up" ? (
+            <p className="text-sm text-ink-2">We will email you a link to confirm the address before your first sign-in.</p>
+          ) : null}
+        </form>
+      </div>
     </main>
   );
 }
