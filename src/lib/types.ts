@@ -32,8 +32,10 @@ export type Food = Macros & {
   name: string;
   brand: string | null;
   serving_label: string;
-  /** Weight of one serving in grams, when known. Lets the user log by grams. */
-  serving_grams: number | null;
+  /** How much one serving is, in `serving_unit`, when known. Lets the user log by weight or volume. */
+  serving_amount: number | null;
+  /** Grams for solids, millilitres for drinks and other liquids. */
+  serving_unit: "g" | "ml";
   source: "custom" | "off";
 };
 
@@ -49,6 +51,9 @@ export type FoodEntry = Macros & {
   brand: string | null;
   serving_label: string;
   servings: number;
+  /** The amount and unit it was logged in ("2" "cup"); null when logged in servings. */
+  logged_amount: number | null;
+  logged_unit: "g" | "oz" | "lb" | "ml" | "floz" | "cup" | "tbsp" | "tsp" | "l" | null;
 };
 
 export type Exercise = { id: string; name: string };
@@ -116,7 +121,8 @@ export type MealItem = Macros & {
   name: string;
   brand: string | null;
   serving_label: string;
-  serving_grams: number | null;
+  serving_amount: number | null;
+  serving_unit: "g" | "ml";
   servings: number;
   position: number;
 };

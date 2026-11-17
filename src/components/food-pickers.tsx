@@ -5,11 +5,12 @@ import { ScanBarcode, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Scanner } from "@/components/scanner";
-import { Button, ErrorNote, Field, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
+import { Button, ErrorNote, Field, Panel, SkeletonRows, inputClass } from "@/components/ui";
 import { num } from "@/lib/format";
 import { useMyFoods } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import { MEALS, type Food, type FoodDraft, type Meal } from "@/lib/types";
+import { fromServings, measureFromLabel, measureOf, roundAmount, toServings, unitLabel, unitsFor, type UnitId } from "@/lib/units";
 
 async function api<T>(query: string): Promise<T> {
   const res = await fetch(`/api/food?${query}`);
@@ -209,10 +210,13 @@ export function ScanTab({ onPick, onUnknown }: { onPick: (f: FoodDraft) => void;
 }
 
 export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onCreate: (f: FoodDraft) => void }) {
-  const [v, setV] = useState({ name: "", brand: "", serving: "1 serving", grams: "", kcal: "", protein: "", carbs: "", fat: "" });
+  const [v, setV] = useState({ name: "", brand: "", serving: "1 serving", amount: "", kcal: "", protein: "", carbs: "", fat: "" });
+  const [unit, setUnit] = useState<"g" | "ml">("g");
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
   const n = (s: string) => (s.trim() === "" ? 0 : Number(s));
-  const numbersOk = [v.kcal, v.protein, v.carbs, v.fat, v.grams].every((s) => Number.isFinite(n(s)) && n(s) >= 0);
+  const numbersOk = [v.kcal, v.protein, v.carbs, v.fat, v.amount].every((s) => Number.isFinite(n(s)) && n(s) >= 0);
+  // Left blank, the amount is read from the serving size when it names one ("1 cup", "250 ml").
+  const fromLabel = measureFromLabel(v.serving);
   const valid = v.name.trim() !== "" && v.kcal.trim() !== "" && numbersOk;
 
   return (
@@ -221,12 +225,14 @@ export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onC
       onSubmit={(e) => {
         e.preventDefault();
         if (!valid) return;
+        const typed = n(v.amount) > 0 ? { amount: n(v.amount), unit } : fromLabel;
         onCreate({
           barcode,
           name: v.name.trim(),
           brand: v.brand.trim() || null,
           serving_label: v.serving.trim() || "1 serving",
-          serving_grams: n(v.grams) > 0 ? n(v.grams) : null,
+          serving_amount: typed?.amount ?? null,
+          serving_unit: typed?.unit ?? unit,
           kcal: n(v.kcal),
           protein: n(v.protein),
           carbs: n(v.carbs),
@@ -250,8 +256,32 @@ export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onC
         <Field label="Serving size" hint="As the label says it, e.g. 1 cup">
           <input className={inputClass} value={v.serving} onChange={set("serving")} />
         </Field>
-        <Field label="Grams per serving" hint="Optional. Lets you log by weight.">
-          <input className={`${inputClass} num`} inputMode="decimal" value={v.grams} onChange={set("grams")} />
+        <Field
+          label="Amount per serving"
+          hint={
+            v.amount.trim() === "" && fromLabel
+              ? `Will use ${roundAmount(fromLabel.amount)} ${fromLabel.unit} from the serving size.`
+              : "Optional. Grams for food, ml for drinks."
+          }
+        >
+          <span className="flex gap-2">
+            <input
+              className={`${inputClass} num min-w-0`}
+              inputMode="decimal"
+              aria-label="Amount per serving"
+              value={v.amount}
+              onChange={set("amount")}
+            />
+            <select
+              className={`${inputClass} w-20 shrink-0`}
+              aria-label="Measured in"
+              value={unit}
+              onChange={(e) => setUnit(e.target.value as "g" | "ml")}
+            >
+              <option value="g">g</option>
+              <option value="ml">ml</option>
+            </select>
+          </span>
         </Field>
       </div>
       <fieldset>
@@ -308,12 +338,13 @@ export function Confirm({
   const router = useRouter();
   const qc = useQueryClient();
   const [meal, setMeal] = useState<Meal>(initialMeal);
-  const [unit, setUnit] = useState<"servings" | "grams">("servings");
+  const measure = measureOf(food);
+  const [unit, setUnit] = useState<UnitId>("serving");
   const [amount, setAmount] = useState("1");
 
   const parsed = Number(amount);
   const valid = Number.isFinite(parsed) && parsed > 0;
-  const servings = !valid ? 0 : unit === "grams" && food.serving_grams ? parsed / food.serving_grams : parsed;
+  const servings = !valid ? 0 : toServings(parsed, unit, measure);
 
   const log = useMutation({
     mutationFn: async () => {
@@ -344,6 +375,8 @@ export function Confirm({
             brand: food.brand,
             serving_label: food.serving_label,
             servings: Math.round(servings * 1000) / 1000,
+            logged_amount: unit === "serving" ? null : Math.round(parsed * 1000) / 1000,
+            logged_unit: unit === "serving" ? null : unit,
             kcal: food.kcal,
             protein: food.protein,
             carbs: food.carbs,
@@ -405,21 +438,27 @@ export function Confirm({
             aria-invalid={!valid}
           />
         </Field>
-        {food.serving_grams ? (
-          <Segmented
-            label="Unit"
-            value={unit}
-            onChange={(u) => {
-              setUnit(u);
-              setAmount(u === "grams" ? String(food.serving_grams) : "1");
-            }}
-            options={[
-              { value: "servings", label: "Servings" },
-              { value: "grams", label: "Grams" },
-            ]}
-          />
+        {measure ? (
+          <Field label="Unit" className="min-w-0 flex-1">
+            <select
+              className={inputClass}
+              value={unit}
+              onChange={(e) => {
+                const next = e.target.value as UnitId;
+                // Keep the same quantity, shown in the new unit.
+                setAmount(roundAmount(fromServings(valid ? servings : 1, next, measure)));
+                setUnit(next);
+              }}
+            >
+              {unitsFor(measure).map((u) => (
+                <option key={u} value={u}>
+                  {unitLabel(u)}
+                </option>
+              ))}
+            </select>
+          </Field>
         ) : (
-          <span className="pb-3 text-ink-2">servings</span>
+          <span className="pb-3 text-ink-2">× {food.serving_label}</span>
         )}
       </div>
 

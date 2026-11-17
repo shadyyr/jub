@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { Button, ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows, inputClass } from "@/components/ui";
 import { addDays, dayLabel, num, ymd } from "@/lib/format";
+import { amountText } from "@/lib/units";
 import { useEntries, useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import { MEALS, type FoodEntry, type Macros } from "@/lib/types";
@@ -193,7 +194,7 @@ function EntryRow({ entry, open, onToggle }: { entry: FoodEntry; open: boolean; 
 
   const save = useMutation({
     mutationFn: async (s: number) =>
-      unwrap(await supabase.from("food_entries").update({ servings: s }).eq("id", entry.id).select().single()),
+      unwrap(await supabase.from("food_entries").update({ servings: s, logged_amount: null, logged_unit: null }).eq("id", entry.id).select().single()),
     onSuccess: () => {
       invalidate();
       onToggle();
@@ -218,7 +219,14 @@ function EntryRow({ entry, open, onToggle }: { entry: FoodEntry; open: boolean; 
         <span className="min-w-0 flex-1">
           <span className="block truncate font-medium">{entry.name}</span>
           <span className="block truncate text-sm text-ink-2">
-            {[entry.brand, `${num(entry.servings, 2)} × ${entry.serving_label}`].filter(Boolean).join(" · ")}
+            {[
+              entry.brand,
+              entry.logged_amount && entry.logged_unit
+                ? amountText(Number(entry.logged_amount), entry.logged_unit)
+                : `${num(entry.servings, 2)} × ${entry.serving_label}`,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </span>
         </span>
         <span className="num text-right">

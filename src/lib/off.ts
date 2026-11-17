@@ -1,9 +1,11 @@
 import type { FoodDraft } from "./types";
+import { measureFromLabel } from "./units";
 
 // Open Food Facts: a free, open product database. No key, no account, no usage cost.
 // Called from our own route handler so we can identify the app as they ask.
 const UA = "jub/0.1 (personal food diary)";
-const FIELDS = "code,product_name,brands,serving_size,serving_quantity,nutriments";
+const FIELDS =
+  "code,product_name,brands,quantity,serving_size,serving_quantity,serving_quantity_unit,product_quantity_unit,nutriments";
 
 type OffProduct = {
   code?: string;
@@ -11,6 +13,10 @@ type OffProduct = {
   brands?: string | string[];
   serving_size?: string;
   serving_quantity?: number | string;
+  serving_quantity_unit?: string;
+  product_quantity_unit?: string;
+  /** Pack size as printed, e.g. "1/2 Gallon" or "2.272 l". */
+  quantity?: string;
   nutriments?: Record<string, number | string | undefined>;
 };
 
@@ -33,14 +39,24 @@ export function toDraft(p: OffProduct): FoodDraft | null {
   if (kcal == null) return null;
 
   const brand = Array.isArray(p.brands) ? p.brands[0] : p.brands?.split(",")[0];
-  const grams = n(p.serving_quantity);
+  const amount = n(p.serving_quantity);
+  // Drinks are labelled in millilitres, and their "per 100 g" figures are per 100 ml.
+  const isLiquid = (u?: string) => !!u && /^(ml|cl|dl|l|fl\s*oz)$/i.test(u.trim());
+  const unit: "g" | "ml" =
+    isLiquid(p.serving_quantity_unit) ||
+    isLiquid(p.product_quantity_unit) ||
+    measureFromLabel(p.quantity ?? "")?.unit === "ml" ||
+    measureFromLabel(p.serving_size ?? "")?.unit === "ml"
+      ? "ml"
+      : "g";
 
   return {
     barcode: p.code ?? null,
     name,
     brand: brand?.trim() || null,
-    serving_label: basis === "serving" ? p.serving_size!.trim() : "100 g",
-    serving_grams: basis === "serving" ? (grams && grams > 0 ? grams : null) : 100,
+    serving_label: basis === "serving" ? p.serving_size!.trim() : `100 ${unit}`,
+    serving_amount: basis === "serving" ? (amount && amount > 0 ? amount : null) : 100,
+    serving_unit: unit,
     kcal: Math.round(kcal),
     protein: round(per("proteins", basis) ?? 0),
     carbs: round(per("carbohydrates", basis) ?? 0),

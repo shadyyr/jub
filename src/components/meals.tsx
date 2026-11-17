@@ -9,6 +9,7 @@ import { num } from "@/lib/format";
 import { useSavedMeals } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import type { FoodDraft, Macros, MealItem, SavedMeal } from "@/lib/types";
+import { defaultUnit, fromServings, measureOf, roundAmount, toServings, unitLabel, unitsFor, type UnitId } from "@/lib/units";
 
 const ZERO: Macros = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
 
@@ -28,14 +29,18 @@ function totals(items: Pick<MealItem, keyof Macros | "servings">[]): Macros {
 export function mealAsFood(meal: SavedMeal): FoodDraft {
   const t = totals(meal.meal_items);
   const n = meal.servings_made;
-  const everyGram = meal.meal_items.length > 0 && meal.meal_items.every((i) => i.serving_grams);
-  const grams = everyGram ? meal.meal_items.reduce((g, i) => g + i.serving_grams! * i.servings, 0) / n : null;
+  // A serving has a weight (or volume) only if every ingredient is measured the same way.
+  const measures = meal.meal_items.map((i) => measureOf(i));
+  const unit = measures[0]?.unit;
+  const sameKind = measures.length > 0 && measures.every((m) => m && m.unit === unit);
+  const amount = sameKind ? meal.meal_items.reduce((t, i, k) => t + measures[k]!.amount * i.servings, 0) / n : null;
   return {
     barcode: null,
     name: meal.name,
     brand: "Meal",
-    serving_label: grams ? `1 serving (${Math.round(grams)} g)` : "1 serving",
-    serving_grams: grams ? Math.round(grams * 10) / 10 : null,
+    serving_label: amount ? `1 serving (${Math.round(amount)} ${unit})` : "1 serving",
+    serving_amount: amount ? Math.round(amount * 10) / 10 : null,
+    serving_unit: unit ?? "g",
     kcal: Math.round(t.kcal / n),
     protein: Math.round((t.protein / n) * 10) / 10,
     carbs: Math.round((t.carbs / n) * 10) / 10,
@@ -109,22 +114,21 @@ export function MealsTab({
   );
 }
 
-type Row = Omit<MealItem, "servings" | "position"> & { key: number; amount: string; unit: "servings" | "grams" };
+type Row = Omit<MealItem, "servings" | "position"> & { key: number; amount: string; unit: UnitId };
 
 const rowServings = (r: Row) => {
   const n = Number(r.amount);
   if (!Number.isFinite(n) || n <= 0) return 0;
-  return r.unit === "grams" && r.serving_grams ? n / r.serving_grams : n;
+  return toServings(n, r.unit, measureOf(r));
 };
 
 let nextKey = 1;
-const toRow = (i: Omit<MealItem, "position">): Row => ({
-  ...i,
-  key: nextKey++,
-  // Weigh it if the food has a known weight; otherwise count servings.
-  unit: i.serving_grams ? "grams" : "servings",
-  amount: num(i.serving_grams ? i.servings * i.serving_grams : i.servings, 2),
-});
+const toRow = (i: Omit<MealItem, "position">): Row => {
+  const measure = measureOf(i);
+  // Weigh it (or measure its volume) when the food says how big a serving is; otherwise count servings.
+  const unit = defaultUnit(measure);
+  return { ...i, key: nextKey++, unit, amount: roundAmount(fromServings(i.servings, unit, measure)) };
+};
 
 export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: () => void }) {
   const qc = useQueryClient();
@@ -151,7 +155,8 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
         name: f.name,
         brand: f.brand,
         serving_label: f.serving_label,
-        serving_grams: f.serving_grams,
+        serving_amount: f.serving_amount,
+        serving_unit: f.serving_unit,
         servings: 1,
         kcal: f.kcal,
         protein: f.protein,
@@ -183,7 +188,8 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
               name: r.name,
               brand: r.brand,
               serving_label: r.serving_label,
-              serving_grams: r.serving_grams,
+              serving_amount: r.serving_amount,
+              serving_unit: r.serving_unit,
               servings: Math.round(rowServings(r) * 10000) / 10000,
               kcal: r.kcal,
               protein: r.protein,
@@ -306,22 +312,23 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
                           onChange={(e) => edit(r.key, { amount: e.target.value.replace(/[^\d.]/g, "") })}
                         />
                       </span>
-                      {r.serving_grams ? (
-                        <Segmented
-                          label={`Unit for ${r.name}`}
+                      {measureOf(r) ? (
+                        <select
+                          className={`${inputClass} h-11 min-w-0 flex-1`}
+                          aria-label={`Unit for ${r.name}`}
                           value={r.unit}
-                          onChange={(unit) =>
-                            edit(r.key, {
-                              unit,
-                              // Keep the same real amount when switching units.
-                              amount: num(unit === "grams" ? s * r.serving_grams! : s, 2),
-                            })
-                          }
-                          options={[
-                            { value: "grams", label: "Grams" },
-                            { value: "servings", label: "Servings" },
-                          ]}
-                        />
+                          onChange={(e) => {
+                            const unit = e.target.value as UnitId;
+                            // Keep the same real amount when switching units.
+                            edit(r.key, { unit, amount: roundAmount(fromServings(s > 0 ? s : 1, unit, measureOf(r))) });
+                          }}
+                        >
+                          {unitsFor(measureOf(r)).map((u) => (
+                            <option key={u} value={u}>
+                              {unitLabel(u)}
+                            </option>
+                          ))}
+                        </select>
                       ) : (
                         <span className="text-sm text-ink-2">× {r.serving_label}</span>
                       )}
