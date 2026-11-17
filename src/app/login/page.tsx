@@ -44,7 +44,7 @@ export default function LoginPage() {
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center px-5 py-10">
-      <p className="text-3xl font-bold tracking-tight [font-stretch:70%]">JUB</p>
+      <p className="text-3xl font-bold tracking-tight [font-stretch:70%]">jub</p>
       <h1 className="mt-6 text-xl font-semibold">{mode === "in" ? "Sign in" : "Create your account"}</h1>
       <p className="mt-1 text-ink-2">Your food diary and lifting log, synced across your devices.</p>
 

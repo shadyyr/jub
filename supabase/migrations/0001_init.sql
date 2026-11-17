@@ -1,4 +1,4 @@
--- Jub schema: food diary + workout log. Every table is per-user and locked down with RLS.
+-- jub schema: food diary + workout log. Every table is per-user and locked down with RLS.
 
 create table public.profiles (
   id uuid primary key references auth.users (id) on delete cascade,

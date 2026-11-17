@@ -33,7 +33,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     <div className="mx-auto flex min-h-dvh w-full max-w-5xl">
       <nav aria-label="Main" className="sticky top-0 hidden h-dvh w-52 shrink-0 flex-col border-r border-line px-3 py-6 md:flex">
         <Link href="/food" className="mb-6 px-3 text-xl font-bold tracking-tight [font-stretch:75%]">
-          JUB
+          jub
         </Link>
         <ul className="space-y-0.5">
           {NAV.map(({ href, label, icon: Icon }) => (
@@ -87,7 +87,7 @@ function SetupNotice() {
     <main className="mx-auto max-w-md px-4 py-16">
       <h1 className="text-2xl font-semibold tracking-tight">Connect the database</h1>
       <p className="mt-3 text-ink-2">
-        Jub stores your data in Supabase. Add these two values to <code className="num">.env.local</code> in the
+        jub stores your data in Supabase. Add these two values to <code className="num">.env.local</code> in the
         project folder, then restart the dev server.
       </p>
       <pre className="mt-4 overflow-x-auto rounded-md border border-line bg-surface p-3 text-sm">

@@ -2,7 +2,7 @@ import type { FoodDraft } from "./types";
 
 // Open Food Facts: a free, open product database. No key, no account, no usage cost.
 // Called from our own route handler so we can identify the app as they ask.
-const UA = "Jub/0.1 (personal food diary)";
+const UA = "jub/0.1 (personal food diary)";
 const FIELDS = "code,product_name,brands,serving_size,serving_quantity,nutriments";
 
 type OffProduct = {

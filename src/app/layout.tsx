@@ -11,9 +11,9 @@ const archivo = Archivo({
 });
 
 export const metadata: Metadata = {
-  title: { default: "Jub", template: "%s · Jub" },
+  title: { default: "jub", template: "%s · jub" },
   description: "Food diary and workout log.",
-  appleWebApp: { capable: true, title: "Jub", statusBarStyle: "default" },
+  appleWebApp: { capable: true, title: "jub", statusBarStyle: "default" },
 };
 
 export const viewport: Viewport = {
