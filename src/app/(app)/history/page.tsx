@@ -129,7 +129,7 @@ function ExerciseHistory({ id }: { id: string }) {
         <LinkButton href="/history" variant="quiet" size="icon" aria-label="All exercises" className="-ml-2.5">
           <ArrowLeft size={20} aria-hidden />
         </LinkButton>
-        <h1 className="text-2xl font-semibold tracking-tight [font-stretch:88%]">{name}</h1>
+        <h1 className="text-2xl font-bold">{name}</h1>
       </header>
 
       <ErrorNote error={history.error} retry={() => history.refetch()} />
@@ -158,7 +158,7 @@ function ExerciseHistory({ id }: { id: string }) {
             </Panel>
           ) : null}
 
-          <h2 className="mb-2 text-lg font-semibold">Sessions</h2>
+          <h2 className="mb-2 text-lg font-bold">Sessions</h2>
           <Panel>
             <ul className="divide-y divide-line">
               {sessions.map((s) => (

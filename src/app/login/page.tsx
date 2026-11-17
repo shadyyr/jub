@@ -79,10 +79,10 @@ export default function LoginPage() {
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center px-5 py-10">
-      <p className="text-3xl font-bold tracking-tight [font-stretch:70%]">jub</p>
+      <p className="text-4xl font-extrabold tracking-tight">jub</p>
 
       {/* The two modes are tabs, so which one you are in is always visible at a glance. */}
-      <div role="tablist" aria-label="Sign in or create an account" className="mt-7 grid grid-cols-2 border-b border-line-strong">
+      <div role="tablist" aria-label="Sign in or create an account" className="mt-7 grid grid-cols-2 rounded-full bg-surface-2 p-1">
         {(["in", "up"] as const).map((m) => (
           <button
             key={m}
@@ -92,8 +92,8 @@ export default function LoginPage() {
             aria-selected={mode === m}
             aria-controls="auth-panel"
             onClick={() => switchTo(m)}
-            className={`-mb-px h-11 border-b-2 text-base font-semibold transition-colors duration-150 ${
-              mode === m ? "border-accent text-ink" : "border-transparent text-ink-2 hover:text-ink"
+            className={`h-10 rounded-full text-base font-semibold transition-colors duration-150 ${
+              mode === m ? "bg-ink text-bg" : "text-ink-2 hover:text-ink"
             }`}
           >
             {COPY[m].tab}
@@ -102,7 +102,7 @@ export default function LoginPage() {
       </div>
 
       <div id="auth-panel" role="tabpanel" aria-labelledby={`tab-${mode}`} className="mt-6">
-        <h1 className="text-xl font-semibold">{copy.title}</h1>
+        <h1 className="text-2xl font-bold">{copy.title}</h1>
         <p className="mt-1 text-ink-2">{copy.blurb}</p>
 
         <form onSubmit={submit} className="mt-6 space-y-4">
@@ -148,7 +148,7 @@ export default function LoginPage() {
           ) : null}
 
           {notice ? (
-            <p role="status" className="rounded-md bg-accent-soft px-3 py-2.5 text-sm">
+            <p role="status" className="rounded-md bg-surface-2 px-3 py-2.5 text-sm">
               {notice}
             </p>
           ) : null}

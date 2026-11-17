@@ -6,17 +6,18 @@ import type { ComponentProps, ReactNode } from "react";
 type Variant = "primary" | "secondary" | "quiet" | "danger";
 
 const base =
-  "inline-flex items-center justify-center gap-2 rounded-md font-medium whitespace-nowrap select-none " +
-  "transition-colors duration-150 disabled:opacity-45 disabled:pointer-events-none";
+  "inline-flex items-center justify-center gap-2 rounded-full font-semibold whitespace-nowrap select-none " +
+  "transition-[background-color,color,opacity,transform] duration-150 active:scale-[0.98] " +
+  "disabled:opacity-40 disabled:pointer-events-none";
 
 const variants: Record<Variant, string> = {
-  primary: "bg-accent text-accent-ink hover:bg-accent-hover active:bg-accent-hover",
-  secondary: "bg-surface text-ink border border-line-strong hover:bg-surface-2 active:bg-surface-2",
-  quiet: "text-ink-2 hover:bg-surface-2 hover:text-ink active:bg-surface-2",
-  danger: "text-bad hover:bg-bad-soft active:bg-bad-soft",
+  primary: "bg-ink text-bg hover:opacity-85",
+  secondary: "bg-surface-2 text-ink hover:bg-surface-3",
+  quiet: "text-ink-2 hover:bg-surface-2 hover:text-ink",
+  danger: "text-bad hover:bg-bad-soft",
 };
 
-const sizes = { md: "h-11 px-4 text-base", sm: "h-9 px-3 text-sm", icon: "size-11", "icon-sm": "size-9" };
+const sizes = { md: "h-12 px-5 text-base", sm: "h-9 px-3.5 text-sm", icon: "size-11", "icon-sm": "size-9" };
 
 export function buttonClass(variant: Variant = "secondary", size: keyof typeof sizes = "md", extra = "") {
   return `${base} ${variants[variant]} ${sizes[size]} ${extra}`;
@@ -41,9 +42,9 @@ export function LinkButton({
 }
 
 export const inputClass =
-  "h-11 w-full rounded-md border border-line-strong bg-surface px-3 text-[1rem] text-ink " +
-  "placeholder:text-ink-3 hover:border-ink-3 focus:border-accent focus:outline-none " +
-  "focus:ring-2 focus:ring-accent/25 disabled:opacity-50 transition-colors duration-150";
+  "h-12 w-full rounded-md border border-transparent bg-surface-2 px-3.5 text-[1rem] text-ink " +
+  "placeholder:text-ink-3 hover:bg-surface-3 focus:border-ink focus:bg-surface-2 focus:outline-none " +
+  "disabled:opacity-50 transition-colors duration-150";
 
 export function Field({
   label,
@@ -58,7 +59,7 @@ export function Field({
 }) {
   return (
     <label className={`block ${className}`}>
-      <span className="mb-1.5 block text-sm font-medium text-ink-2">{label}</span>
+      <span className="mb-1.5 block text-sm font-semibold text-ink">{label}</span>
       {children}
       {hint ? <span className="mt-1 block text-xs text-ink-3">{hint}</span> : null}
     </label>
@@ -68,7 +69,7 @@ export function Field({
 export function PageHeader({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <header className="mb-5 flex min-h-11 items-center justify-between gap-3">
-      <h1 className="text-2xl font-semibold tracking-tight [font-stretch:88%]">{title}</h1>
+      <h1 className="text-3xl font-bold">{title}</h1>
       {children ? <div className="flex items-center gap-1">{children}</div> : null}
     </header>
   );
@@ -77,7 +78,7 @@ export function PageHeader({ title, children }: { title: string; children?: Reac
 /** A bordered group of rows separated by hairlines. */
 export function Panel({ children, className = "" }: { children: ReactNode; className?: string }) {
   return (
-    <div className={`overflow-hidden rounded-lg border border-line bg-surface ${className}`}>{children}</div>
+    <div className={`overflow-hidden rounded-lg bg-surface ${className}`}>{children}</div>
   );
 }
 
@@ -108,7 +109,7 @@ export function Segmented<T extends string>({
   label: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-md border border-line-strong bg-surface-2 p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex max-w-full rounded-full bg-surface-2 p-1">
       {options.map((o) => (
         <button
           key={o.value}
@@ -116,8 +117,8 @@ export function Segmented<T extends string>({
           role="radio"
           aria-checked={o.value === value}
           onClick={() => onChange(o.value)}
-          className={`h-9 rounded-[4px] px-3 text-sm font-medium transition-colors duration-150 ${
-            o.value === value ? "bg-surface text-ink shadow-[0_1px_2px_rgb(0_0_0/0.12)]" : "text-ink-2 hover:text-ink"
+          className={`h-9 rounded-full px-4 text-sm font-semibold whitespace-nowrap transition-colors duration-150 ${
+            o.value === value ? "bg-ink text-bg" : "text-ink-2 hover:text-ink"
           }`}
         >
           {o.label}

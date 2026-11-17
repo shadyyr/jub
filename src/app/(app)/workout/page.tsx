@@ -98,12 +98,12 @@ export default function WorkoutPage() {
                 setChosen(d.id);
                 setFinished(null);
               }}
-              className={`relative h-10 shrink-0 rounded-md border px-3.5 text-base font-medium transition-colors duration-150 ${
+              className={`relative h-10 shrink-0 rounded-full px-4 text-base font-semibold transition-colors duration-150 ${
                 selected
-                  ? "border-ink bg-ink text-bg"
+                  ? "bg-ink text-bg"
                   : d.is_rest
-                    ? "border-transparent text-ink-3 hover:text-ink-2"
-                    : "border-line-strong bg-surface text-ink-2 hover:text-ink"
+                    ? "text-ink-3 hover:text-ink-2"
+                    : "bg-surface-2 text-ink-2 hover:text-ink"
               }`}
             >
               {d.name}
@@ -116,7 +116,7 @@ export default function WorkoutPage() {
       </div>
 
       {finished ? (
-        <p role="status" className="mb-4 flex items-center gap-2 rounded-md bg-accent-soft px-3 py-2.5 text-sm font-medium">
+        <p role="status" className="mb-4 flex items-center gap-2 rounded-md bg-surface-2 px-3 py-2.5 text-sm font-medium">
           <Check size={16} aria-hidden /> {finished} logged. Next up is {days.find((d) => d.id === nextId)?.name}.
         </p>
       ) : null}
@@ -354,9 +354,9 @@ function ExerciseCard({
 
   return (
     <Panel>
-      <div className="flex items-start justify-between gap-3 px-3 pt-3 pb-2">
+      <div className="flex items-start justify-between gap-3 px-4 pt-4 pb-3">
         <div className="min-w-0">
-          <h2 className="text-lg leading-snug font-semibold">{rde.exercises.name}</h2>
+          <h2 className="text-lg leading-snug font-bold">{rde.exercises.name}</h2>
           <p className="num text-sm text-ink-2">
             {rde.target_sets} × {repRange(rde.rep_min, rde.rep_max, rde.to_failure)}
             {from ? (
@@ -371,8 +371,8 @@ function ExerciseCard({
           aria-label={`Status for ${rde.exercises.name}`}
           value={status ?? ""}
           onChange={(e) => onStatus((e.target.value || null) as ExerciseStatus | null)}
-          className={`h-9 shrink-0 rounded-md border bg-surface px-2 text-sm font-medium ${
-            status ? "border-warn text-warn" : "border-line-strong text-ink-2"
+          className={`h-9 shrink-0 rounded-full border-0 bg-surface-2 px-3 text-sm font-semibold ${
+            status ? "text-warn" : "text-ink-2"
           }`}
         >
           <option value="">Doing it</option>
@@ -382,18 +382,18 @@ function ExerciseCard({
       </div>
 
       {status ? (
-        <p className="border-t border-line px-3 py-3 text-sm text-ink-2">
+        <p className="px-4 pb-4 text-sm text-ink-2">
           Marked {status === "injury" ? "as injury" : "skipped"} for this session. Nothing to log.
         </p>
       ) : (
         <>
-          <div aria-hidden className="grid grid-cols-[2rem_1fr_1fr_1.5rem] gap-2 border-t border-line px-3 pt-2 text-xs font-medium text-ink-2">
+          <div aria-hidden className="grid grid-cols-[2rem_1fr_1fr_1.5rem] gap-2 px-4 text-xs font-semibold text-ink-2">
             <span>Set</span>
             <span>Weight, lb</span>
             <span>Reps</span>
             <span />
           </div>
-          <ol className="px-3 pt-1 pb-1">
+          <ol className="px-4 pt-1 pb-1">
             {Array.from({ length: rows }, (_, i) => {
               const n = i + 1;
               return (
@@ -409,7 +409,7 @@ function ExerciseCard({
               );
             })}
           </ol>
-          <div className="px-1.5 pb-1.5">
+          <div className="px-2.5 pb-2.5">
             <Button variant="quiet" size="sm" onClick={() => setRows(rows + 1)} disabled={rows >= 20}>
               <Plus size={16} aria-hidden />
               Add set
@@ -422,9 +422,9 @@ function ExerciseCard({
 }
 
 const cell =
-  "num h-11 w-full rounded-md border border-line-strong bg-bg px-3 text-[1.0625rem] font-medium text-ink " +
-  "placeholder:font-normal placeholder:text-ink-3 hover:border-ink-3 focus:border-accent focus:outline-none " +
-  "focus:ring-2 focus:ring-accent/25 transition-colors duration-150";
+  "num h-12 w-full rounded-md border border-transparent bg-surface-2 px-3.5 text-[1.0625rem] font-semibold text-ink " +
+  "placeholder:font-normal placeholder:text-ink-3 hover:bg-surface-3 focus:border-ink focus:bg-surface-2 " +
+  "focus:outline-none transition-colors duration-150";
 
 function SetRow({
   n,

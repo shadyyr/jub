@@ -16,8 +16,8 @@ const TEMPLATES: { id: string; label: string; days: string[] }[] = [
 ];
 
 const smallInput =
-  "num h-10 rounded-md border border-line-strong bg-bg px-2 text-center text-[1rem] " +
-  "hover:border-ink-3 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25";
+  "num h-10 rounded-md border border-transparent bg-surface-2 px-2 text-center text-[1rem] font-semibold " +
+  "hover:bg-surface-3 focus:border-ink focus:outline-none";
 
 export default function RoutinePage() {
   const qc = useQueryClient();
@@ -40,7 +40,7 @@ export default function RoutinePage() {
       <LinkButton href="/workout" variant="quiet" size="icon" aria-label="Back to workout" className="-ml-2.5">
         <ArrowLeft size={20} aria-hidden />
       </LinkButton>
-      <h1 className="text-2xl font-semibold tracking-tight [font-stretch:88%]">Your split</h1>
+      <h1 className="text-2xl font-bold">Your split</h1>
     </header>
   );
 
@@ -154,13 +154,13 @@ function NewRoutine({
           <label
             key={t.id}
             className={`flex min-h-12 cursor-pointer items-center gap-3 rounded-md border px-3 transition-colors duration-150 ${
-              template === t.id ? "border-accent bg-accent-soft" : "border-line-strong bg-surface hover:bg-surface-2"
+              template === t.id ? "border-ink bg-surface" : "border-transparent bg-surface-2 hover:bg-surface-3"
             }`}
           >
             <input
               type="radio"
               name="template"
-              className="size-4 accent-(--accent)"
+              className="size-4 accent-(--ink)"
               checked={template === t.id}
               onChange={() => setTemplate(t.id)}
             />
@@ -225,7 +225,7 @@ function RoutineEditor({
           />
         </Field>
         {routine.is_active ? (
-          <span className="flex h-11 items-center rounded-md bg-accent-soft px-3 text-sm font-medium">In use</span>
+          <span className="flex h-11 items-center rounded-md bg-surface-2 px-3 text-sm font-medium">In use</span>
         ) : (
           <Button
             variant="primary"
@@ -385,10 +385,10 @@ function DayEditor({
 
   return (
     <Panel>
-      <div className="flex items-center gap-1 bg-surface-2 px-2 py-2">
+      <div className="flex items-center gap-1 px-2 pt-2">
         <input
           aria-label="Day name"
-          className="h-10 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 text-lg font-semibold hover:border-line-strong focus:border-accent focus:bg-surface focus:outline-none"
+          className="h-10 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 text-lg font-semibold font-bold hover:bg-surface-2 focus:border-ink focus:bg-surface-2 focus:outline-none"
           value={name}
           onChange={(e) => setName(e.target.value)}
           onBlur={() => {
@@ -538,7 +538,7 @@ function ExerciseEditor({
         <label className="flex h-10 items-center gap-2">
           <input
             type="checkbox"
-            className="size-4 accent-(--accent)"
+            className="size-4 accent-(--ink)"
             checked={item.to_failure}
             onChange={(e) => save({ to_failure: e.target.checked })}
           />

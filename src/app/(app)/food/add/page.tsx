@@ -44,7 +44,7 @@ function AddFood() {
         <LinkButton href={back} variant="quiet" size="icon" aria-label="Back to diary" className="-ml-2.5">
           <ArrowLeft size={20} aria-hidden />
         </LinkButton>
-        <h1 className="text-2xl font-semibold tracking-tight [font-stretch:88%]">Add food</h1>
+        <h1 className="text-2xl font-bold">Add food</h1>
         <span className="ml-auto text-sm text-ink-2">{dayLabel(date)}</span>
       </header>
 
@@ -154,7 +154,7 @@ function SearchTab({ onPick }: { onPick: (f: FoodDraft) => void }) {
 
       {submitted ? (
         <section aria-live="polite">
-          <h2 className="mb-2 text-lg font-semibold">Results for “{submitted}”</h2>
+          <h2 className="mb-2 text-lg font-bold">Results for “{submitted}”</h2>
           {remote.isLoading ? (
             <SkeletonRows rows={4} />
           ) : remote.error ? (
@@ -168,7 +168,7 @@ function SearchTab({ onPick }: { onPick: (f: FoodDraft) => void }) {
       ) : null}
 
       <section>
-        <h2 className="mb-2 text-lg font-semibold">{needle ? "From your foods" : "Your recent foods"}</h2>
+        <h2 className="mb-2 text-lg font-bold">{needle ? "From your foods" : "Your recent foods"}</h2>
         {mine.isLoading ? (
           <SkeletonRows rows={3} />
         ) : myMatches.length ? (

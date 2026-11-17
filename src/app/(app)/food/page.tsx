@@ -88,9 +88,7 @@ function Diary() {
               {entries.isLoading ? (
                 <div className="skeleton h-12" />
               ) : rows.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-line-strong px-3 py-3 text-sm text-ink-2">
-                  Nothing logged.
-                </p>
+                <p className="rounded-lg bg-surface px-4 py-3.5 text-sm text-ink-3">Nothing logged.</p>
               ) : (
                 <Panel>
                   <ul className="divide-y divide-line">
@@ -126,7 +124,7 @@ function Summary({
   const fmt = (n: number) => Math.round(n).toLocaleString();
 
   return (
-    <Panel className="p-4">
+    <Panel className="p-5">
       {/* The diary equation: goal minus food equals what is left. */}
       <div className="flex items-end justify-between gap-2">
         <Term label="Goal" value={fmt(goal.calorie_goal)} />
@@ -134,7 +132,7 @@ function Summary({
         <Term label="Food" value={fmt(eaten.kcal)} />
         <span aria-hidden className="pb-1 text-xl text-ink-3">=</span>
         <div className="text-right">
-          <div className={`tally text-3xl ${over ? "text-bad" : "text-ink"}`}>{fmt(Math.abs(remaining))}</div>
+          <div className={`tally text-4xl ${over ? "text-bad" : "text-ink"}`}>{fmt(Math.abs(remaining))}</div>
           <div className={`mt-1 text-xs font-medium ${over ? "text-bad" : "text-ink-2"}`}>
             {over ? "kcal over" : "kcal left"}
           </div>
@@ -146,10 +144,10 @@ function Summary({
         aria-valuemin={0}
         aria-valuemax={goal.calorie_goal}
         aria-valuenow={Math.round(eaten.kcal)}
-        className="mt-4 h-2 overflow-hidden rounded-full bg-surface-2"
+        className="mt-5 h-2.5 overflow-hidden rounded-full bg-surface-2"
       >
         <div
-          className={`h-full rounded-full transition-[width] duration-300 ease-out-expo ${over ? "bg-bad" : "bg-accent"}`}
+          className={`h-full rounded-full transition-[width] duration-300 ease-out-expo ${over ? "bg-bad" : "bg-good"}`}
           style={{ width: `${pct}%` }}
         />
       </div>
@@ -166,7 +164,7 @@ function Summary({
 function Term({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <div className="tally text-xl text-ink-2">{value}</div>
+      <div className="tally text-xl text-ink">{value}</div>
       <div className="mt-1 text-xs font-medium text-ink-2">{label}</div>
     </div>
   );
@@ -181,7 +179,7 @@ function Macro({ label, value, goal, color }: { label: string; value: number; go
         <span className="font-semibold">{Math.round(value)}</span>
         <span className="text-ink-2"> / {goal} g</span>
       </dd>
-      <div aria-hidden className="mt-1.5 h-1 overflow-hidden rounded-full bg-surface-2">
+      <div aria-hidden className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-2">
         <div className={`h-full rounded-full ${color} transition-[width] duration-300 ease-out-expo`} style={{ width: `${pct}%` }} />
       </div>
     </div>
@@ -215,7 +213,7 @@ function EntryRow({ entry, open, onToggle }: { entry: FoodEntry; open: boolean; 
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className="flex min-h-14 w-full items-center gap-3 px-3 py-2 text-left transition-colors duration-150 hover:bg-surface-2"
+        className="flex min-h-16 w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 hover:bg-surface-2"
       >
         <span className="min-w-0 flex-1">
           <span className="block truncate font-medium">{entry.name}</span>
@@ -233,7 +231,7 @@ function EntryRow({ entry, open, onToggle }: { entry: FoodEntry; open: boolean; 
       </button>
       {open ? (
         <form
-          className="flex items-end gap-2 border-t border-line bg-surface-2 px-3 py-3"
+          className="flex items-end gap-2 border-t border-line px-4 py-3"
           onSubmit={(e) => {
             e.preventDefault();
             if (valid) save.mutate(parsed);
