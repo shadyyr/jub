@@ -3,7 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/components/providers";
 import { supabase, unwrap } from "./supabase";
-import type { Exercise, Food, FoodEntry, Profile, Routine } from "./types";
+import type { Exercise, Food, FoodEntry, Profile, Routine, SavedMeal } from "./types";
 
 export function useProfile() {
   const { user } = useAuth();
@@ -62,6 +62,22 @@ export function useRoutines() {
     queryFn: async () => {
       const rows = unwrap(await supabase.from("routines").select(ROUTINE_SELECT).order("created_at")) as unknown as Routine[];
       return rows.map(sortRoutine);
+    },
+  });
+}
+
+export function useSavedMeals() {
+  return useQuery({
+    queryKey: ["meals"],
+    queryFn: async () => {
+      const rows = unwrap(
+        await supabase
+          .from("meals")
+          .select("id,name,servings_made,meal_items(name,brand,serving_label,serving_grams,servings,position,kcal,protein,carbs,fat)")
+          .order("last_used_at", { ascending: false }),
+      ) as unknown as SavedMeal[];
+      for (const m of rows) m.meal_items.sort((a, b) => a.position - b.position);
+      return rows;
     },
   });
 }

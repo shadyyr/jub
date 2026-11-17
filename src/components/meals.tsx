@@ -1,0 +1,403 @@
+"use client";
+
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Pencil, Plus, Trash2, X } from "lucide-react";
+import { useState } from "react";
+import { NewFoodForm, ScanTab, SearchTab } from "@/components/food-pickers";
+import { Button, ErrorNote, Field, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
+import { num } from "@/lib/format";
+import { useSavedMeals } from "@/lib/hooks";
+import { supabase, unwrap } from "@/lib/supabase";
+import type { FoodDraft, Macros, MealItem, SavedMeal } from "@/lib/types";
+
+const ZERO: Macros = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+
+function totals(items: Pick<MealItem, keyof Macros | "servings">[]): Macros {
+  return items.reduce(
+    (t, i) => ({
+      kcal: t.kcal + i.kcal * i.servings,
+      protein: t.protein + i.protein * i.servings,
+      carbs: t.carbs + i.carbs * i.servings,
+      fat: t.fat + i.fat * i.servings,
+    }),
+    ZERO,
+  );
+}
+
+/** One serving of a meal, in the same shape as a food, so it logs the same way. */
+export function mealAsFood(meal: SavedMeal): FoodDraft {
+  const t = totals(meal.meal_items);
+  const n = meal.servings_made;
+  const everyGram = meal.meal_items.length > 0 && meal.meal_items.every((i) => i.serving_grams);
+  const grams = everyGram ? meal.meal_items.reduce((g, i) => g + i.serving_grams! * i.servings, 0) / n : null;
+  return {
+    barcode: null,
+    name: meal.name,
+    brand: "Meal",
+    serving_label: grams ? `1 serving (${Math.round(grams)} g)` : "1 serving",
+    serving_grams: grams ? Math.round(grams * 10) / 10 : null,
+    kcal: Math.round(t.kcal / n),
+    protein: Math.round((t.protein / n) * 10) / 10,
+    carbs: Math.round((t.carbs / n) * 10) / 10,
+    fat: Math.round((t.fat / n) * 10) / 10,
+    source: "custom",
+  };
+}
+
+export function MealsTab({
+  onLog,
+  onBuild,
+}: {
+  onLog: (meal: SavedMeal, oneServing: FoodDraft) => void;
+  onBuild: (meal: SavedMeal | "new") => void;
+}) {
+  const meals = useSavedMeals();
+
+  return (
+    <div className="space-y-4">
+      <ErrorNote error={meals.error} retry={() => meals.refetch()} />
+      {meals.isLoading ? (
+        <SkeletonRows rows={3} />
+      ) : meals.data?.length ? (
+        <Panel>
+          <ul className="divide-y divide-line">
+            {meals.data.map((meal) => {
+              const one = mealAsFood(meal);
+              return (
+                <li key={meal.id} className="flex items-stretch">
+                  <button
+                    type="button"
+                    onClick={() => onLog(meal, one)}
+                    className="flex min-h-16 min-w-0 flex-1 items-center gap-3 py-2.5 pr-2 pl-4 text-left transition-colors duration-150 hover:bg-surface-2"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{meal.name}</span>
+                      <span className="num block truncate text-sm text-ink-2">
+                        Makes {num(meal.servings_made, 2)} · {meal.meal_items.length}{" "}
+                        {meal.meal_items.length === 1 ? "ingredient" : "ingredients"}
+                      </span>
+                    </span>
+                    <span className="num text-right">
+                      <span className="block font-semibold">{one.kcal}</span>
+                      <span className="block text-xs text-ink-2">kcal a serving</span>
+                    </span>
+                  </button>
+                  <div className="flex items-center pr-2">
+                    <Button variant="quiet" size="icon-sm" aria-label={`Edit ${meal.name}`} onClick={() => onBuild(meal)}>
+                      <Pencil size={16} aria-hidden />
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </Panel>
+      ) : (
+        <div className="rounded-lg bg-surface p-5">
+          <p className="font-bold">Save what you cook often</p>
+          <p className="mt-1 text-ink-2">
+            Add the ingredients of a recipe or a meal-prep batch and how many servings it makes. After that, logging a
+            serving is one tap.
+          </p>
+        </div>
+      )}
+      <Button variant={meals.data?.length ? "secondary" : "primary"} className="w-full" onClick={() => onBuild("new")}>
+        <Plus size={18} aria-hidden />
+        New meal
+      </Button>
+    </div>
+  );
+}
+
+type Row = Omit<MealItem, "servings" | "position"> & { key: number; amount: string; unit: "servings" | "grams" };
+
+const rowServings = (r: Row) => {
+  const n = Number(r.amount);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return r.unit === "grams" && r.serving_grams ? n / r.serving_grams : n;
+};
+
+let nextKey = 1;
+const toRow = (i: Omit<MealItem, "position">): Row => ({
+  ...i,
+  key: nextKey++,
+  // Weigh it if the food has a known weight; otherwise count servings.
+  unit: i.serving_grams ? "grams" : "servings",
+  amount: num(i.serving_grams ? i.servings * i.serving_grams : i.servings, 2),
+});
+
+export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: () => void }) {
+  const qc = useQueryClient();
+  const [name, setName] = useState(meal?.name ?? "");
+  const [makes, setMakes] = useState(meal ? num(meal.servings_made, 2) : "1");
+  const [rows, setRows] = useState<Row[]>(() => (meal?.meal_items ?? []).map(toRow));
+  const [adding, setAdding] = useState(!meal);
+  const [picker, setPicker] = useState<"search" | "scan" | "new">("search");
+  const [barcode, setBarcode] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const makesN = Number(makes);
+  const makesOk = Number.isFinite(makesN) && makesN > 0;
+  const amountsOk = rows.every((r) => rowServings(r) > 0);
+  const valid = name.trim() !== "" && makesOk && rows.length > 0 && amountsOk;
+
+  const batch = totals(rows.map((r) => ({ ...r, servings: rowServings(r) })));
+  const per = makesOk ? { kcal: batch.kcal / makesN, protein: batch.protein / makesN, carbs: batch.carbs / makesN, fat: batch.fat / makesN } : ZERO;
+
+  const add = (f: FoodDraft) => {
+    setRows((old) => [
+      ...old,
+      toRow({
+        name: f.name,
+        brand: f.brand,
+        serving_label: f.serving_label,
+        serving_grams: f.serving_grams,
+        servings: 1,
+        kcal: f.kcal,
+        protein: f.protein,
+        carbs: f.carbs,
+        fat: f.fat,
+      }),
+    ]);
+    setAdding(false);
+    setBarcode(null);
+  };
+  const edit = (key: number, patch: Partial<Row>) => setRows((old) => old.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+
+  const save = useMutation({
+    mutationFn: async () => {
+      let id = meal?.id;
+      if (id) {
+        unwrap(await supabase.from("meals").update({ name: name.trim(), servings_made: makesN }).eq("id", id).select("id"));
+        unwrap(await supabase.from("meal_items").delete().eq("meal_id", id).select("id"));
+      } else {
+        id = (unwrap(await supabase.from("meals").insert({ name: name.trim(), servings_made: makesN }).select("id").single()) as { id: string }).id;
+      }
+      unwrap(
+        await supabase
+          .from("meal_items")
+          .insert(
+            rows.map((r, position) => ({
+              meal_id: id,
+              position,
+              name: r.name,
+              brand: r.brand,
+              serving_label: r.serving_label,
+              serving_grams: r.serving_grams,
+              servings: Math.round(rowServings(r) * 10000) / 10000,
+              kcal: r.kcal,
+              protein: r.protein,
+              carbs: r.carbs,
+              fat: r.fat,
+            })),
+          )
+          .select("id"),
+      );
+    },
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["meals"] });
+      onDone();
+    },
+  });
+
+  const remove = useMutation({
+    mutationFn: async () => unwrap(await supabase.from("meals").delete().eq("id", meal!.id).select("id")),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["meals"] });
+      onDone();
+    },
+  });
+
+  if (adding) {
+    return (
+      <div className="anim-in">
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h2 className="text-lg font-bold">Add an ingredient</h2>
+          {rows.length > 0 || meal ? (
+            <Button size="sm" onClick={() => setAdding(false)}>
+              Cancel
+            </Button>
+          ) : (
+            <Button size="sm" onClick={onDone}>
+              Cancel
+            </Button>
+          )}
+        </div>
+        <Segmented
+          label="Find the ingredient by"
+          value={picker}
+          onChange={setPicker}
+          options={[
+            { value: "search", label: "Search" },
+            { value: "scan", label: "Scan" },
+            { value: "new", label: "New food" },
+          ]}
+        />
+        <div key={picker} className="anim-in mt-5">
+          {picker === "search" ? <SearchTab onPick={add} /> : null}
+          {picker === "scan" ? (
+            <ScanTab
+              onPick={add}
+              onUnknown={(code) => {
+                setBarcode(code);
+                setPicker("new");
+              }}
+            />
+          ) : null}
+          {picker === "new" ? <NewFoodForm barcode={barcode} onCreate={add} /> : null}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form
+      className="anim-in space-y-6"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (valid) save.mutate();
+      }}
+    >
+      <div className="grid grid-cols-[1fr_7rem] gap-3">
+        <Field label="Meal name">
+          <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Chicken and rice" />
+        </Field>
+        <Field label="Servings it makes">
+          <input
+            className={`${inputClass} num`}
+            inputMode="decimal"
+            value={makes}
+            onChange={(e) => setMakes(e.target.value.replace(/[^\d.]/g, ""))}
+            aria-invalid={!makesOk}
+          />
+        </Field>
+      </div>
+
+      <section aria-labelledby="ingredients">
+        <h2 id="ingredients" className="mb-2 text-lg font-bold">
+          Ingredients
+        </h2>
+        {rows.length ? (
+          <Panel>
+            <ul className="divide-y divide-line">
+              {rows.map((r) => {
+                const s = rowServings(r);
+                return (
+                  <li key={r.key} className="py-3 pr-1.5 pl-4">
+                    <div className="flex items-center gap-2">
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium">{r.name}</span>
+                        <span className="num block truncate text-sm text-ink-2">
+                          {[r.brand, `${Math.round(r.kcal * s)} kcal`].filter(Boolean).join(" · ")}
+                        </span>
+                      </span>
+                      <Button variant="quiet" size="icon-sm" aria-label={`Remove ${r.name}`} onClick={() => setRows(rows.filter((x) => x.key !== r.key))}>
+                        <X size={16} aria-hidden />
+                      </Button>
+                    </div>
+                    <div className="mt-2 flex items-center gap-2 pr-2.5">
+                      <span className="w-24 shrink-0">
+                        <input
+                          className={`${inputClass} num h-11 font-semibold`}
+                          inputMode="decimal"
+                          aria-label={`Amount of ${r.name}`}
+                          aria-invalid={s <= 0}
+                          value={r.amount}
+                          onChange={(e) => edit(r.key, { amount: e.target.value.replace(/[^\d.]/g, "") })}
+                        />
+                      </span>
+                      {r.serving_grams ? (
+                        <Segmented
+                          label={`Unit for ${r.name}`}
+                          value={r.unit}
+                          onChange={(unit) =>
+                            edit(r.key, {
+                              unit,
+                              // Keep the same real amount when switching units.
+                              amount: num(unit === "grams" ? s * r.serving_grams! : s, 2),
+                            })
+                          }
+                          options={[
+                            { value: "grams", label: "Grams" },
+                            { value: "servings", label: "Servings" },
+                          ]}
+                        />
+                      ) : (
+                        <span className="text-sm text-ink-2">× {r.serving_label}</span>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </Panel>
+        ) : (
+          <p className="rounded-lg bg-surface p-5 text-ink-2">No ingredients yet.</p>
+        )}
+        <Button className="mt-3 w-full" onClick={() => setAdding(true)}>
+          <Plus size={18} aria-hidden />
+          Add ingredient
+        </Button>
+      </section>
+
+      <section aria-labelledby="per-serving">
+        <h2 id="per-serving" className="mb-2 text-lg font-bold">
+          One serving
+        </h2>
+        <dl className="grid grid-cols-4 divide-x divide-line rounded-lg bg-surface">
+          {(
+            [
+              ["Calories", Math.round(per.kcal), ""],
+              ["Protein", num(per.protein), "g"],
+              ["Carbs", num(per.carbs), "g"],
+              ["Fat", num(per.fat), "g"],
+            ] as const
+          ).map(([label, value, suffix]) => (
+            <div key={label} className="px-3 py-3">
+              <dd className="tally text-2xl">
+                {value}
+                <span className="text-base font-normal text-ink-2">{suffix}</span>
+              </dd>
+              <dt className="mt-1 text-xs font-medium text-ink-2">{label}</dt>
+            </div>
+          ))}
+        </dl>
+        <p className="num mt-2 text-sm text-ink-2">
+          The whole batch is {Math.round(batch.kcal).toLocaleString()} kcal, split into {makesOk ? num(makesN, 2) : "?"}.
+        </p>
+      </section>
+
+      <ErrorNote error={save.error ?? remove.error} />
+
+      <div className="flex gap-2">
+        <Button onClick={onDone} disabled={save.isPending}>
+          Cancel
+        </Button>
+        <Button type="submit" variant="primary" className="flex-1" disabled={!valid || save.isPending}>
+          {save.isPending ? "Saving…" : "Save meal"}
+        </Button>
+      </div>
+
+      {meal ? (
+        <div className="border-t border-line pt-5">
+          {confirmDelete ? (
+            <div className="anim-in flex flex-wrap items-center gap-2">
+              <span className="text-sm text-ink-2">Delete “{meal.name}”? Days you already logged it keep their entries.</span>
+              <Button variant="danger" size="sm" className="bg-bad-soft" disabled={remove.isPending} onClick={() => remove.mutate()}>
+                Yes, delete
+              </Button>
+              <Button size="sm" onClick={() => setConfirmDelete(false)}>
+                Keep
+              </Button>
+            </div>
+          ) : (
+            <Button variant="danger" size="sm" className="bg-bad-soft" onClick={() => setConfirmDelete(true)}>
+              <Trash2 size={15} aria-hidden />
+              Delete this meal
+            </Button>
+          )}
+        </div>
+      ) : null}
+    </form>
+  );
+}

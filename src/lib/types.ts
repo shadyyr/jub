@@ -110,3 +110,21 @@ export type LastSet = {
 };
 
 export type ExerciseStatus = "skipped" | "injury";
+
+/** One ingredient of a saved meal. Macros are per serving; `servings` is how much goes into the whole batch. */
+export type MealItem = Macros & {
+  name: string;
+  brand: string | null;
+  serving_label: string;
+  serving_grams: number | null;
+  servings: number;
+  position: number;
+};
+
+/** A saved combination of foods, such as a recipe or a meal-prep batch. */
+export type SavedMeal = {
+  id: string;
+  name: string;
+  servings_made: number;
+  meal_items: MealItem[];
+};
