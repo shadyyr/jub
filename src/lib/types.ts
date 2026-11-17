@@ -12,6 +12,16 @@ export type Profile = {
   protein_goal: number;
   carb_goal: number;
   fat_goal: number;
+  /** Null until the user has finished or skipped setup. */
+  onboarded_at: string | null;
+  sex: "male" | "female" | null;
+  age: number | null;
+  height_in: number | null;
+  weight_lb: number | null;
+  goal_weight_lb: number | null;
+  activity: "sedentary" | "light" | "moderate" | "very" | null;
+  goal: "lose" | "maintain" | "gain" | null;
+  rate_lb_per_week: number | null;
 };
 
 export type Macros = { kcal: number; protein: number; carbs: number; fat: number };
