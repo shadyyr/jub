@@ -59,12 +59,14 @@ export default function WorkoutPage() {
   const lastDone = recent.data?.find((s) => s.completed_at && days.some((d) => d.id === s.routine_day_id));
 
   // Next up: the training day after the one you finished most recently, wrapping around.
-  let nextId = training[0].id;
+  // Days with no exercises yet are passed over, the same as rest days.
+  const usable = (d: RoutineDay) => !d.is_rest && d.routine_day_exercises.length > 0;
+  let nextId = (training.find(usable) ?? training[0]).id;
   if (lastDone) {
     const at = days.findIndex((d) => d.id === lastDone.routine_day_id);
     for (let i = 1; i <= days.length; i++) {
       const d = days[(at + i) % days.length];
-      if (!d.is_rest) {
+      if (usable(d)) {
         nextId = d.id;
         break;
       }
@@ -83,7 +85,7 @@ export default function WorkoutPage() {
         </LinkButton>
       </PageHeader>
 
-      <div role="tablist" aria-label={`${routine.name} days`} className="-mx-4 mb-5 flex gap-1.5 overflow-x-auto px-4 pb-1 md:mx-0 md:px-0">
+      <div role="tablist" aria-label={`${routine.name} days`} className="-mx-4 mb-5 flex gap-1.5 overflow-x-auto px-4 pt-1 [scrollbar-width:none] md:mx-0 md:px-0 [&::-webkit-scrollbar]:hidden">
         {days.map((d) => {
           const selected = d.id === day.id;
           return (

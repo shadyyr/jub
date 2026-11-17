@@ -16,7 +16,7 @@ const TEMPLATES: { id: string; label: string; days: string[] }[] = [
 ];
 
 const smallInput =
-  "num h-10 w-full rounded-md border border-line-strong bg-bg px-2 text-center text-[1rem] " +
+  "num h-10 rounded-md border border-line-strong bg-bg px-2 text-center text-[1rem] " +
   "hover:border-ink-3 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25";
 
 export default function RoutinePage() {

@@ -172,3 +172,7 @@ as $$
 $$;
 revoke execute on function public.last_sets(uuid[], uuid) from public, anon;
 grant execute on function public.last_sets(uuid[], uuid) to authenticated;
+
+-- The API reaches these tables as the signed-in role only; anonymous visitors get nothing.
+grant select, insert, update, delete on all tables in schema public to authenticated;
+revoke all on all tables in schema public from anon;
