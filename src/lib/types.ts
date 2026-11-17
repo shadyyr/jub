@@ -1,0 +1,102 @@
+export type Meal = "breakfast" | "lunch" | "dinner" | "snack";
+export const MEALS: { id: Meal; label: string }[] = [
+  { id: "breakfast", label: "Breakfast" },
+  { id: "lunch", label: "Lunch" },
+  { id: "dinner", label: "Dinner" },
+  { id: "snack", label: "Snacks" },
+];
+
+export type Profile = {
+  id: string;
+  calorie_goal: number;
+  protein_goal: number;
+  carb_goal: number;
+  fat_goal: number;
+};
+
+export type Macros = { kcal: number; protein: number; carbs: number; fat: number };
+
+export type Food = Macros & {
+  id: string;
+  barcode: string | null;
+  name: string;
+  brand: string | null;
+  serving_label: string;
+  /** Weight of one serving in grams, when known. Lets the user log by grams. */
+  serving_grams: number | null;
+  source: "custom" | "off";
+};
+
+/** A food that may not be saved yet (search result, scan, or new custom food). */
+export type FoodDraft = Omit<Food, "id"> & { id?: string };
+
+export type FoodEntry = Macros & {
+  id: string;
+  entry_date: string;
+  meal: Meal;
+  food_id: string | null;
+  name: string;
+  brand: string | null;
+  serving_label: string;
+  servings: number;
+};
+
+export type Exercise = { id: string; name: string };
+
+export type RoutineDayExercise = {
+  id: string;
+  routine_day_id: string;
+  exercise_id: string;
+  position: number;
+  target_sets: number;
+  rep_min: number;
+  rep_max: number | null;
+  to_failure: boolean;
+  exercises: Exercise;
+};
+
+export type RoutineDay = {
+  id: string;
+  routine_id: string;
+  position: number;
+  name: string;
+  is_rest: boolean;
+  routine_day_exercises: RoutineDayExercise[];
+};
+
+export type Routine = {
+  id: string;
+  name: string;
+  is_active: boolean;
+  routine_days: RoutineDay[];
+};
+
+export type WorkoutSession = {
+  id: string;
+  routine_day_id: string | null;
+  day_name: string;
+  session_date: string;
+  started_at: string;
+  completed_at: string | null;
+};
+
+export type SetLog = {
+  id: string;
+  session_id: string;
+  exercise_id: string;
+  set_number: number;
+  weight: number;
+  reps: number;
+};
+
+export type LastSet = {
+  exercise_id: string;
+  session_id: string;
+  session_date: string;
+  day_name: string;
+  set_number: number;
+  weight: number;
+  reps: number;
+};
+
+export type ExerciseStatus = "skipped" | "injury";
