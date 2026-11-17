@@ -58,6 +58,33 @@ export function Providers({ children }: { children: React.ReactNode }) {
     return () => sub.subscription.unsubscribe();
   }, [client]);
 
+  // On phones, a tap that swaps the screen (picking a food, opening a form) can deliver a
+  // second click to whatever button now sits under the finger. A real click always starts
+  // with a press on the thing being clicked; so if the press began on something that has
+  // since been removed from the page, the click belongs to the old screen and is dropped.
+  useEffect(() => {
+    let pressed: EventTarget | null = null;
+    const onDown = (e: PointerEvent) => {
+      pressed = e.target;
+    };
+    const onClick = (e: MouseEvent) => {
+      const from = pressed;
+      // Keyboard and scripted clicks have no press behind them.
+      if (e.detail === 0 || !(from instanceof Node)) return;
+      if (!from.isConnected) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        pressed = null;
+      }
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("click", onClick, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("click", onClick, true);
+    };
+  }, []);
+
   return (
     <QueryClientProvider client={client}>
       <AuthContext.Provider value={auth}>{children}</AuthContext.Provider>
