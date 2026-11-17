@@ -79,14 +79,19 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center px-5 py-10">
+    <main className="anim-page mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center px-5 py-10">
       <p className="flex items-center gap-3 text-4xl font-extrabold tracking-tight">
         <Image src="/logo.png" alt="" width={44} height={44} priority />
         jub
       </p>
 
       {/* The two modes are tabs, so which one you are in is always visible at a glance. */}
-      <div role="tablist" aria-label="Sign in or create an account" className="mt-7 grid grid-cols-2 rounded-full bg-surface-2 p-1">
+      <div role="tablist" aria-label="Sign in or create an account" className="relative mt-7 grid grid-cols-2 rounded-full bg-surface-2 p-1">
+        <span
+          aria-hidden
+          className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-0.5rem)/2)] rounded-full bg-ink transition-transform duration-300 ease-out-expo"
+          style={{ transform: `translateX(${mode === "in" ? 0 : 100}%)` }}
+        />
         {(["in", "up"] as const).map((m) => (
           <button
             key={m}
@@ -96,8 +101,8 @@ export default function LoginPage() {
             aria-selected={mode === m}
             aria-controls="auth-panel"
             onClick={() => switchTo(m)}
-            className={`h-10 rounded-full text-base font-semibold transition-colors duration-150 ${
-              mode === m ? "bg-ink text-bg" : "text-ink-2 hover:text-ink"
+            className={`relative h-10 rounded-full text-base font-semibold transition-colors duration-200 ${
+              mode === m ? "text-bg" : "text-ink-2 hover:text-ink"
             }`}
           >
             {COPY[m].tab}
@@ -105,7 +110,7 @@ export default function LoginPage() {
         ))}
       </div>
 
-      <div id="auth-panel" role="tabpanel" aria-labelledby={`tab-${mode}`} className="mt-6">
+      <div key={mode} id="auth-panel" role="tabpanel" aria-labelledby={`tab-${mode}`} className="anim-in mt-6">
         <h1 className="text-2xl font-bold">{copy.title}</h1>
         <p className="mt-1 text-ink-2">{copy.blurb}</p>
 

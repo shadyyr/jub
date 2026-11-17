@@ -151,7 +151,7 @@ function DeleteAccount({ email }: { email: string }) {
       </p>
       {open ? (
         <form
-          className="rounded-lg bg-surface p-4"
+          className="anim-in rounded-lg bg-surface p-4"
           onSubmit={(e) => {
             e.preventDefault();
             if (matches) remove.mutate();

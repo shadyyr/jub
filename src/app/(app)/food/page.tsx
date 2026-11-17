@@ -64,7 +64,7 @@ function Diary() {
 
       {profile.data ? <Summary eaten={eaten} goal={profile.data} /> : <div className="skeleton h-44" />}
 
-      <div className="mt-7 space-y-6">
+      <div key={date} className="anim-in mt-7 space-y-6">
         {MEALS.map((meal) => {
           const rows = all.filter((e) => e.meal === meal.id);
           const kcal = total(rows).kcal;
@@ -147,7 +147,7 @@ function Summary({
         className="mt-5 h-2.5 overflow-hidden rounded-full bg-surface-2"
       >
         <div
-          className={`h-full rounded-full transition-[width] duration-300 ease-out-expo ${over ? "bg-bad" : "bg-good"}`}
+          className={`anim-grow h-full rounded-full transition-[width] duration-500 ease-out-expo ${over ? "bg-bad" : "bg-good"}`}
           style={{ width: `${pct}%` }}
         />
       </div>
@@ -180,7 +180,7 @@ function Macro({ label, value, goal, color }: { label: string; value: number; go
         <span className="text-ink-2"> / {goal} g</span>
       </dd>
       <div aria-hidden className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-2">
-        <div className={`h-full rounded-full ${color} transition-[width] duration-300 ease-out-expo`} style={{ width: `${pct}%` }} />
+        <div className={`anim-grow h-full rounded-full ${color} transition-[width] duration-500 ease-out-expo`} style={{ width: `${pct}%` }} />
       </div>
     </div>
   );
@@ -231,7 +231,7 @@ function EntryRow({ entry, open, onToggle }: { entry: FoodEntry; open: boolean; 
       </button>
       {open ? (
         <form
-          className="flex items-end gap-2 border-t border-line px-4 py-3"
+          className="anim-in flex items-end gap-2 border-t border-line px-4 py-3"
           onSubmit={(e) => {
             e.preventDefault();
             if (valid) save.mutate(parsed);

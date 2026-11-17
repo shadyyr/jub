@@ -202,6 +202,8 @@ function Setup({ profile }: { profile: Profile }) {
       </div>
 
       <form
+        key={step}
+        className="anim-in"
         onSubmit={(e) => {
           e.preventDefault();
           if (step === "result") {

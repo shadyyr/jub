@@ -62,7 +62,7 @@ function AddFood() {
               { value: "new", label: "New food" },
             ]}
           />
-          <div className="mt-5">
+          <div key={tab} className="anim-in mt-5">
             {tab === "search" ? <SearchTab onPick={setPicked} /> : null}
             {tab === "scan" ? (
               <ScanTab
@@ -418,7 +418,7 @@ function Confirm({
 
   return (
     <form
-      className="space-y-5"
+      className="anim-in space-y-5"
       onSubmit={(e) => {
         e.preventDefault();
         if (valid) log.mutate();

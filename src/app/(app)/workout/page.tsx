@@ -116,7 +116,7 @@ export default function WorkoutPage() {
       </div>
 
       {finished ? (
-        <p role="status" className="mb-4 flex items-center gap-2 rounded-md bg-surface-2 px-3 py-2.5 text-sm font-medium">
+        <p role="status" className="anim-in mb-4 flex items-center gap-2 rounded-md bg-surface-2 px-3 py-2.5 text-sm font-medium">
           <Check size={16} aria-hidden /> {finished} logged. Next up is {days.find((d) => d.id === nextId)?.name}.
         </p>
       ) : null}
@@ -304,7 +304,7 @@ function DayWorkout({
         </div>
       ) : null}
 
-      <div className="space-y-4">
+      <div className="anim-in space-y-4">
         {day.routine_day_exercises.map((rde) => (
           <ExerciseCard
             key={rde.id}
@@ -349,6 +349,8 @@ function ExerciseCard({
   onStatus: (s: ExerciseStatus | null) => void;
 }) {
   const [rows, setRows] = useState(() => Math.max(rde.target_sets, ...logs.map((l) => l.set_number)));
+  // Rows present from the start stay still; only ones added with the button animate in.
+  const [initialRows] = useState(rows);
   const lastSorted = [...last].sort((a, b) => a.set_number - b.set_number);
   const from = lastSorted[0];
 
@@ -400,6 +402,7 @@ function ExerciseCard({
                 <SetRow
                   key={n}
                   n={n}
+                  added={n > initialRows}
                   name={rde.exercises.name}
                   log={logs.find((l) => l.set_number === n)}
                   ghost={lastSorted.find((l) => l.set_number === n) ?? lastSorted[lastSorted.length - 1]}
@@ -429,6 +432,7 @@ const cell =
 function SetRow({
   n,
   name,
+  added,
   log,
   ghost,
   onSave,
@@ -436,6 +440,7 @@ function SetRow({
 }: {
   n: number;
   name: string;
+  added: boolean;
   log: SetLog | undefined;
   ghost: LastSet | undefined;
   onSave: (weight: number, reps: number) => void;
@@ -468,7 +473,7 @@ function SetRow({
   }
 
   return (
-    <li className="grid grid-cols-[2rem_1fr_1fr_1.5rem] items-center gap-2 py-1">
+    <li className={`grid grid-cols-[2rem_1fr_1fr_1.5rem] items-center gap-2 py-1 ${added ? "anim-in" : ""}`}>
       <span className="num text-base font-medium text-ink-2">{n}</span>
       <input
         className={cell}
@@ -492,11 +497,11 @@ function SetRow({
       />
       <span className="flex justify-center">
         {delta === "up" ? (
-          <ArrowUp size={18} className="text-good" aria-label="Better than last time" />
+          <ArrowUp size={18} className="anim-pop text-good" aria-label="Better than last time" />
         ) : delta === "same" ? (
-          <Equal size={18} className="text-ink-3" aria-label="Same as last time" />
+          <Equal size={18} className="anim-pop text-ink-3" aria-label="Same as last time" />
         ) : delta === "down" ? (
-          <ArrowDown size={18} className="text-warn" aria-label="Below last time" />
+          <ArrowDown size={18} className="anim-pop text-warn" aria-label="Below last time" />
         ) : null}
       </span>
     </li>

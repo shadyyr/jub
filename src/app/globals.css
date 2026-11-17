@@ -185,6 +185,43 @@ input[type="number"]::-webkit-inner-spin-button {
   to { opacity: 1; }
 }
 
+/* Motion. Short and tied to a change of state: a screen arriving, a row being added,
+   a section opening. Everything starts from the visible end state, so nothing is
+   hidden if an animation does not run. */
+@keyframes page-in {
+  from { opacity: 0; transform: translateY(10px); }
+}
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(6px); }
+}
+@keyframes pop-in {
+  from { opacity: 0; transform: scale(0.5); }
+}
+@keyframes grow-x {
+  from { transform: scaleX(0); }
+}
+/* A whole screen arriving after navigation. */
+.anim-page { animation: page-in 320ms var(--ease-out-expo) both; }
+/* A piece of content appearing inside a screen. */
+.anim-in { animation: rise-in 240ms var(--ease-out-expo) both; }
+/* A small mark confirming something, like the better-than-last-time arrow. */
+.anim-pop { animation: pop-in 260ms var(--ease-out-expo) both; }
+/* A progress bar filling from empty when it first shows. */
+.anim-grow { animation: grow-x 700ms var(--ease-out-expo) both; transform-origin: left; }
+
+/* Sections that open and close (history weeks) slide instead of snapping. */
+:root { interpolate-size: allow-keywords; }
+details::details-content {
+  block-size: 0;
+  overflow: clip;
+  opacity: 0;
+  transition: block-size 320ms var(--ease-out-expo), opacity 240ms ease-out, content-visibility 320ms allow-discrete;
+}
+details[open]::details-content {
+  block-size: auto;
+  opacity: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

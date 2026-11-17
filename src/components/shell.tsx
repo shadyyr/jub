@@ -39,13 +39,18 @@ export function Shell({ children }: { children: React.ReactNode }) {
   if (setup) {
     return (
       <main className="mx-auto min-h-dvh w-full max-w-md px-5 pt-5 pb-10">
-        {loading || !user ? <SkeletonRows rows={6} /> : children}
+        {loading || !user ? <SkeletonRows rows={6} /> : <div className="anim-page">{children}</div>}
       </main>
     );
   }
 
   const active = (href: string) =>
-    pathname === href || pathname.startsWith(href + "/") || (href === "/workout" && pathname.startsWith("/routine"));
+    pathname === href ||
+    pathname.startsWith(href + "/") ||
+    (href === "/workout" && pathname.startsWith("/routine")) ||
+    (href === "/settings" && pathname.startsWith("/import"));
+  // Position of the current section, for the marker that slides between nav items.
+  const at = NAV.findIndex((n) => active(n.href));
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-5xl">
@@ -54,14 +59,19 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <Image src="/logo.png" alt="" width={30} height={30} priority />
           jub
         </Link>
-        <ul className="space-y-0.5">
+        <ul className="relative flex flex-col gap-0.5">
+          <li
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 top-0 h-11 rounded-full bg-surface-2 transition-[transform,opacity] duration-300 ease-out-expo"
+            style={{ transform: `translateY(${Math.max(0, at) * 46}px)`, opacity: at < 0 ? 0 : 1 }}
+          />
           {NAV.map(({ href, label, icon: Icon }) => (
             <li key={href}>
               <Link
                 href={href}
                 aria-current={active(href) ? "page" : undefined}
-                className={`flex h-11 items-center gap-3 rounded-full px-4 text-base font-semibold transition-colors duration-150 ${
-                  active(href) ? "bg-surface-2 text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"
+                className={`relative flex h-11 items-center gap-3 rounded-full px-4 text-base font-semibold transition-colors duration-200 ${
+                  active(href) ? "text-ink" : "text-ink-2 hover:text-ink"
                 }`}
               >
                 <Icon size={18} strokeWidth={1.75} aria-hidden />
@@ -73,7 +83,14 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </nav>
 
       <main className="min-w-0 flex-1 px-4 pt-5 pb-[calc(6.5rem+env(safe-area-inset-bottom))] md:px-10 md:pt-8 md:pb-16">
-        <div className="mx-auto w-full max-w-2xl">{loading || !user || needsSetup ? <SkeletonRows rows={6} /> : children}</div>
+        <div className="mx-auto w-full max-w-2xl">{loading || !user || needsSetup ? (
+            <SkeletonRows rows={6} />
+          ) : (
+            <div key={pathname} className="anim-page">
+              {children}
+            </div>
+          )}
+        </div>
       </main>
 
       <nav
@@ -81,14 +98,19 @@ export function Shell({ children }: { children: React.ReactNode }) {
         className="pointer-events-none fixed inset-x-0 bottom-0 z-20 px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:hidden"
       >
         {/* A floating pill, as on a phone app, so content scrolls behind it. */}
-        <ul className="pointer-events-auto mx-auto grid max-w-sm grid-cols-4 gap-1 rounded-full border border-line bg-surface p-1.5 shadow-float">
+        <ul className="pointer-events-auto relative mx-auto grid max-w-sm grid-cols-4 rounded-full border border-line bg-surface p-1.5 shadow-float">
+          <li
+            aria-hidden
+            className="pointer-events-none absolute top-1.5 bottom-1.5 left-1.5 w-[calc((100%-0.75rem)/4)] rounded-full bg-surface-2 transition-[transform,opacity] duration-300 ease-out-expo"
+            style={{ transform: `translateX(${Math.max(0, at) * 100}%)`, opacity: at < 0 ? 0 : 1 }}
+          />
           {NAV.map(({ href, label, icon: Icon }) => (
             <li key={href}>
               <Link
                 href={href}
                 aria-current={active(href) ? "page" : undefined}
-                className={`flex h-12 flex-col items-center justify-center gap-0.5 rounded-full text-2xs font-semibold transition-colors duration-150 ${
-                  active(href) ? "bg-surface-2 text-ink" : "text-ink-2"
+                className={`relative flex h-12 flex-col items-center justify-center gap-0.5 rounded-full text-2xs font-semibold transition-colors duration-200 ${
+                  active(href) ? "text-ink" : "text-ink-2"
                 }`}
               >
                 <Icon size={19} strokeWidth={active(href) ? 2.25 : 1.75} aria-hidden />

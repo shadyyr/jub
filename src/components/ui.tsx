@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import type { ComponentProps, ReactNode } from "react";
+import { useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 
 type Variant = "primary" | "secondary" | "quiet" | "danger";
 
@@ -108,8 +108,34 @@ export function Segmented<T extends string>({
   options: { value: T; label: string }[];
   label: string;
 }) {
+  const group = useRef<HTMLDivElement>(null);
+  const pill = useRef<HTMLSpanElement>(null);
+
+  // The dark pill slides to whichever option is chosen. It is positioned from the
+  // chosen button's own box, so options can be any width.
+  useLayoutEffect(() => {
+    const place = () => {
+      const el = group.current?.querySelector<HTMLElement>('[aria-checked="true"]');
+      if (!pill.current) return;
+      pill.current.style.opacity = el ? "1" : "0";
+      if (el) {
+        pill.current.style.width = `${el.offsetWidth}px`;
+        pill.current.style.transform = `translateX(${el.offsetLeft}px)`;
+      }
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    if (group.current) ro.observe(group.current);
+    return () => ro.disconnect();
+  }, [value, options.length]);
+
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex max-w-full rounded-full bg-surface-2 p-1">
+    <div ref={group} role="radiogroup" aria-label={label} className="relative inline-flex max-w-full rounded-full bg-surface-2 p-1">
+      <span
+        ref={pill}
+        aria-hidden
+        className="pointer-events-none absolute top-1 left-0 h-9 rounded-full bg-ink opacity-0 transition-[transform,width,opacity] duration-300 ease-out-expo"
+      />
       {options.map((o) => (
         <button
           key={o.value}
@@ -117,8 +143,8 @@ export function Segmented<T extends string>({
           role="radio"
           aria-checked={o.value === value}
           onClick={() => onChange(o.value)}
-          className={`h-9 rounded-full px-4 text-sm font-semibold whitespace-nowrap transition-colors duration-150 ${
-            o.value === value ? "bg-ink text-bg" : "text-ink-2 hover:text-ink"
+          className={`relative h-9 rounded-full px-4 text-sm font-semibold whitespace-nowrap transition-colors duration-200 ${
+            o.value === value ? "text-bg" : "text-ink-2 hover:text-ink"
           }`}
         >
           {o.label}
