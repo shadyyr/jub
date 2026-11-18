@@ -1,0 +1,8 @@
+{
+  "confirmation": "Confirm your jub account",
+  "magic_link": "Your jub sign-in link",
+  "recovery": "Reset your jub password",
+  "email_change": "Confirm your new email for jub",
+  "invite": "You're invited to jub",
+  "reauthentication": "Your jub confirmation code"
+}
