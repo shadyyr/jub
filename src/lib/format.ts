@@ -40,3 +40,13 @@ export function repRange(min: number, max: number | null, toFailure: boolean): s
   if (max == null || max === min) return String(min);
   return `${min}–${max}`;
 }
+
+/** "Dec 8 – 14", or "Dec 29 – Jan 4" across a month. Short enough for a phone header. */
+export function dateRange(from: string, to: string): string {
+  const a = parseYmd(from);
+  const b = parseYmd(to);
+  const month = (d: Date) => d.toLocaleDateString(undefined, { month: "short" });
+  return month(a) === month(b)
+    ? `${month(a)} ${a.getDate()} – ${b.getDate()}`
+    : `${month(a)} ${a.getDate()} – ${month(b)} ${b.getDate()}`;
+}

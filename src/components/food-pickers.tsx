@@ -253,7 +253,7 @@ export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onC
       <Field label="Brand (optional)">
         <input className={inputClass} value={v.brand} onChange={set("brand")} />
       </Field>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
         <Field label="Serving size" hint="As the label says it, e.g. 1 cup">
           <input className={inputClass} value={v.serving} onChange={set("serving")} />
         </Field>
@@ -267,21 +267,24 @@ export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onC
         >
           <span className="flex gap-2">
             <input
-              className={`${inputClass} num min-w-0`}
+              className={`${inputClass} num min-w-0 flex-1`}
               inputMode="decimal"
               aria-label="Amount per serving"
               value={v.amount}
               onChange={set("amount")}
             />
-            <select
-              className={`${inputClass} w-20 shrink-0`}
-              aria-label="Measured in"
-              value={unit}
-              onChange={(e) => setUnit(e.target.value as "g" | "ml")}
-            >
-              <option value="g">g</option>
-              <option value="ml">ml</option>
-            </select>
+            {/* The wrapper sets the width; inputClass makes the select fill it. */}
+            <span className="w-20 shrink-0">
+              <select
+                className={inputClass}
+                aria-label="Measured in"
+                value={unit}
+                onChange={(e) => setUnit(e.target.value as "g" | "ml")}
+              >
+                <option value="g">g</option>
+                <option value="ml">ml</option>
+              </select>
+            </span>
           </span>
         </Field>
       </div>

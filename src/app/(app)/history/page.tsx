@@ -8,7 +8,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button, ErrorNote, LinkButton, PageHeader, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
 import { WeightChart, type ChartPoint } from "@/components/weight-chart";
-import { addDays, num, parseYmd, shortDate } from "@/lib/format";
+import { addDays, dateRange, num, parseYmd, shortDate } from "@/lib/format";
 import { useExercises } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 
@@ -231,11 +231,11 @@ function Weeks() {
               <span>
                 <span className="block text-lg font-bold">Week {week}</span>
                 <span className="num block text-sm text-ink-2">
-                  {shortDate(from)} to {shortDate(addDays(from, 6))}
+                  {dateRange(from, addDays(from, 6))}
                 </span>
               </span>
-              <span className="flex items-center gap-2 text-sm text-ink-2">
-                <span className="num">
+              <span className="flex shrink-0 items-center gap-2 text-sm text-ink-2">
+                <span className="num whitespace-nowrap">
                   {list.length} {list.length === 1 ? "workout" : "workouts"} · {sets} {sets === 1 ? "set" : "sets"}
                 </span>
                 <ChevronRight size={18} aria-hidden className="transition-transform duration-200 group-open/week:rotate-90" />
