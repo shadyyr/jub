@@ -4,9 +4,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { NewFoodForm, ScanTab, SearchTab } from "@/components/food-pickers";
+import { MoreNutrients } from "@/components/nutrients";
 import { Button, ErrorNote, Field, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
 import { num } from "@/lib/format";
 import { useSavedMeals } from "@/lib/hooks";
+import { scaleNutrients, sumNutrients } from "@/lib/nutrients";
 import { supabase, unwrap } from "@/lib/supabase";
 import type { FoodDraft, Macros, MealItem, SavedMeal } from "@/lib/types";
 import { defaultUnit, fromServings, measureOf, roundAmount, toServings, unitLabel, unitsFor, type UnitId } from "@/lib/units";
@@ -46,6 +48,8 @@ export function mealAsFood(meal: SavedMeal): FoodDraft {
     carbs: Math.round((t.carbs / n) * 10) / 10,
     fat: Math.round((t.fat / n) * 10) / 10,
     source: "custom",
+    // What the ingredients list, added up; an ingredient that doesn't list one counts as none.
+    nutrients: scaleNutrients(sumNutrients(meal.meal_items).total, 1 / n),
   };
 }
 
@@ -162,6 +166,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
         protein: f.protein,
         carbs: f.carbs,
         fat: f.fat,
+        nutrients: f.nutrients ?? {},
       }),
     ]);
     setAdding(false);
@@ -195,6 +200,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
               protein: r.protein,
               carbs: r.carbs,
               fat: r.fat,
+              nutrients: r.nutrients ?? {},
             })),
           )
           .select("id"),
@@ -369,6 +375,17 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
             </div>
           ))}
         </dl>
+        {(() => {
+          const sums = sumNutrients(rows.map((r) => ({ nutrients: r.nutrients, servings: rowServings(r) })));
+          return (
+            <MoreNutrients
+              values={scaleNutrients(sums.total, makesOk ? 1 / makesN : 0)}
+              missing={sums.missing}
+              empty="None of these ingredients list nutrients beyond calories, protein, carbs and fat."
+              className="mt-3 rounded-lg bg-surface px-4 py-3"
+            />
+          );
+        })()}
         <p className="num mt-2 text-sm text-ink-2">
           The whole batch is {Math.round(batch.kcal).toLocaleString()} kcal, split into {makesOk ? num(makesN, 2) : "?"}.
         </p>

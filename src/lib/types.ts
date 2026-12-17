@@ -1,3 +1,5 @@
+import type { Nutrients } from "./nutrients";
+
 export type Meal = "breakfast" | "lunch" | "dinner" | "snack";
 export const MEALS: { id: Meal; label: string }[] = [
   { id: "breakfast", label: "Breakfast" },
@@ -37,6 +39,8 @@ export type Food = Macros & {
   /** Grams for solids, millilitres for drinks and other liquids. */
   serving_unit: "g" | "ml";
   source: "custom" | "off";
+  /** Fiber, sugars, sodium and the rest, per serving; only what the label lists. */
+  nutrients: Nutrients;
 };
 
 /** A food that may not be saved yet (search result, scan, or new custom food). */
@@ -54,6 +58,7 @@ export type FoodEntry = Macros & {
   /** The amount and unit it was logged in ("2" "cup"); null when logged in servings. */
   logged_amount: number | null;
   logged_unit: "g" | "oz" | "lb" | "ml" | "floz" | "cup" | "tbsp" | "tsp" | "l" | null;
+  nutrients: Nutrients;
 };
 
 export type Exercise = { id: string; name: string };
@@ -125,6 +130,7 @@ export type MealItem = Macros & {
   serving_unit: "g" | "ml";
   servings: number;
   position: number;
+  nutrients: Nutrients;
 };
 
 /** A saved combination of foods, such as a recipe or a meal-prep batch. */

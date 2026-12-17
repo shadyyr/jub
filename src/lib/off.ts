@@ -1,5 +1,6 @@
 import type { FoodDraft } from "./types";
 import { kcalFromMacros, plausiblePer100 } from "./food-checks";
+import { NUTRIENTS, roundNutrient, type Nutrients } from "./nutrients";
 import { measureFromLabel } from "./units";
 
 // Open Food Facts: a free, open product database. No key, no account, no usage cost.
@@ -84,6 +85,13 @@ export function toDraft(p: OffProduct): FoodDraft | null {
       ? "ml"
       : "g";
 
+  // Open Food Facts keeps every nutrient in grams; cholesterol and sodium read in mg.
+  const nutrients: Nutrients = {};
+  for (const d of NUTRIENTS) {
+    const v = value(d.off);
+    if (v != null && v >= 0) nutrients[d.key] = roundNutrient(d.key, d.unit === "mg" ? v * 1000 : v);
+  }
+
   return {
     barcode: p.code ?? null,
     name,
@@ -96,6 +104,7 @@ export function toDraft(p: OffProduct): FoodDraft | null {
     carbs: round(value("carbohydrates") ?? 0),
     fat: round(value("fat") ?? 0),
     source: "off",
+    nutrients,
   };
 }
 

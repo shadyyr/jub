@@ -6,6 +6,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { Button, ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows, inputClass } from "@/components/ui";
 import { addDays, dayLabel, num, ymd } from "@/lib/format";
+import { MoreNutrients } from "@/components/nutrients";
+import { sumNutrients } from "@/lib/nutrients";
 import { amountText } from "@/lib/units";
 import { useEntries, useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
@@ -63,7 +65,7 @@ function Diary() {
 
       <ErrorNote error={entries.error ?? profile.error} retry={() => entries.refetch()} />
 
-      {profile.data ? <Summary eaten={eaten} goal={profile.data} /> : <div className="skeleton h-44" />}
+      {profile.data ? <Summary eaten={eaten} goal={profile.data} entries={all} /> : <div className="skeleton h-44" />}
 
       <div key={date} className="anim-in mt-7 space-y-6">
         {MEALS.map((meal) => {
@@ -115,10 +117,13 @@ function Diary() {
 function Summary({
   eaten,
   goal,
+  entries,
 }: {
   eaten: Macros;
   goal: { calorie_goal: number; protein_goal: number; carb_goal: number; fat_goal: number };
+  entries: FoodEntry[];
 }) {
+  const more = sumNutrients(entries);
   const remaining = goal.calorie_goal - eaten.kcal;
   const over = remaining < 0;
   const pct = goal.calorie_goal > 0 ? Math.min(100, (eaten.kcal / goal.calorie_goal) * 100) : 0;
@@ -158,6 +163,13 @@ function Summary({
         <Macro label="Carbs" value={eaten.carbs} goal={goal.carb_goal} color="bg-carbs" />
         <Macro label="Fat" value={eaten.fat} goal={goal.fat_goal} color="bg-fat" />
       </dl>
+
+      <MoreNutrients
+        values={more.total}
+        missing={more.missing}
+        empty={entries.length ? "None of the foods logged today list more than calories, protein, carbs and fat." : "Log a food to see fiber, sugars, sodium and more."}
+        className="mt-5 border-t border-line pt-4"
+      />
     </Panel>
   );
 }

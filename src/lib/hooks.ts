@@ -73,7 +73,7 @@ export function useSavedMeals() {
       const rows = unwrap(
         await supabase
           .from("meals")
-          .select("id,name,servings_made,meal_items(name,brand,serving_label,serving_amount,serving_unit,servings,position,kcal,protein,carbs,fat)")
+          .select("id,name,servings_made,meal_items(name,brand,serving_label,serving_amount,serving_unit,servings,position,kcal,protein,carbs,fat,nutrients)")
           .order("last_used_at", { ascending: false }),
       ) as unknown as SavedMeal[];
       for (const m of rows) m.meal_items.sort((a, b) => a.position - b.position);

@@ -1,13 +1,15 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Info, ScanBarcode, Search, TriangleAlert } from "lucide-react";
+import { ChevronRight, Info, ScanBarcode, Search, TriangleAlert } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Scanner } from "@/components/scanner";
 import { Button, ErrorNote, Field, Panel, SkeletonRows, inputClass } from "@/components/ui";
 import { num } from "@/lib/format";
+import { MoreNutrients } from "@/components/nutrients";
 import { foodIssues, isPer100, labelUrl } from "@/lib/food-checks";
+import { NUTRIENTS, scaleNutrients, type NutrientKey, type Nutrients } from "@/lib/nutrients";
 import { useMyFoods, useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import { MEALS, type Food, type FoodDraft, type Meal } from "@/lib/types";
@@ -213,9 +215,12 @@ export function ScanTab({ onPick, onUnknown }: { onPick: (f: FoodDraft) => void;
 export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onCreate: (f: FoodDraft) => void }) {
   const [v, setV] = useState({ name: "", brand: "", serving: "1 serving", amount: "", kcal: "", protein: "", carbs: "", fat: "" });
   const [unit, setUnit] = useState<"g" | "ml">("g");
+  const [extra, setExtra] = useState<Partial<Record<NutrientKey, string>>>({});
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
   const n = (s: string) => (s.trim() === "" ? 0 : Number(s));
-  const numbersOk = [v.kcal, v.protein, v.carbs, v.fat, v.amount].every((s) => Number.isFinite(n(s)) && n(s) >= 0);
+  const numbersOk = [v.kcal, v.protein, v.carbs, v.fat, v.amount, ...Object.values(extra)].every(
+    (s) => Number.isFinite(n(s ?? "")) && n(s ?? "") >= 0,
+  );
   // Left blank, the amount is read from the serving size when it names one ("1 cup", "250 ml").
   const fromLabel = measureFromLabel(v.serving);
   const valid = v.name.trim() !== "" && v.kcal.trim() !== "" && numbersOk;
@@ -239,6 +244,12 @@ export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onC
           carbs: n(v.carbs),
           fat: n(v.fat),
           source: "custom",
+          // Blank means "not on the label", which is different from zero.
+          nutrients: Object.fromEntries(
+            Object.entries(extra)
+              .filter(([, x]) => x != null && x.trim() !== "")
+              .map(([k, x]) => [k, n(x!)]),
+          ) as Nutrients,
         });
       }}
     >
@@ -313,6 +324,28 @@ export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onC
           ))}
         </div>
       </fieldset>
+      <details className="group/extra">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-ink-2 select-none hover:text-ink [&::-webkit-details-marker]:hidden">
+          <ChevronRight size={16} aria-hidden className="transition-transform duration-200 group-open/extra:rotate-90" />
+          More nutrients (optional)
+        </summary>
+        <p className="mt-2 text-xs text-ink-3">Per serving. Leave blank anything the label doesn&apos;t list.</p>
+        <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">
+          {NUTRIENTS.map((d) => (
+            <label key={d.key}>
+              <span className="mb-1 block text-xs text-ink-2">
+                {d.label}, {d.unit}
+              </span>
+              <input
+                className={`${inputClass} num`}
+                inputMode="decimal"
+                value={extra[d.key] ?? ""}
+                onChange={(e) => setExtra({ ...extra, [d.key]: e.target.value })}
+              />
+            </label>
+          ))}
+        </div>
+      </details>
       {!numbersOk ? <p className="text-sm text-bad">Use plain numbers, zero or more.</p> : null}
       <Button type="submit" variant="primary" disabled={!valid} className="w-full">
         Continue
@@ -393,6 +426,7 @@ export function Confirm({
             protein: food.protein,
             carbs: food.carbs,
             fat: food.fat,
+            nutrients: food.nutrients ?? {},
           })
           .select("id")
           .single(),
@@ -464,6 +498,13 @@ export function Confirm({
           </div>
         ))}
       </dl>
+
+      <MoreNutrients
+        key={food.name}
+        values={scaleNutrients(food.nutrients, servings)}
+        empty="This listing only gives calories, protein, carbs and fat."
+        className="rounded-lg bg-surface px-4 py-3"
+      />
 
       <div className="flex items-end gap-3">
         <Field label="Amount" className="w-28">
