@@ -32,14 +32,39 @@ export function toDraft(p: OffProduct): FoodDraft | null {
   const nut = p.nutriments ?? {};
   if (!name) return null;
 
-  const per = (key: string, suffix: "serving" | "100g") => n(nut[`${key}_${suffix}`]);
-  const servingKcal = per("energy-kcal", "serving");
-  const basis: "serving" | "100g" = servingKcal != null && p.serving_size ? "serving" : "100g";
-  const kcal = per("energy-kcal", basis);
+  const per100 = (key: string) => n(nut[`${key}_100g`]);
+  const perServing = (key: string) => n(nut[`${key}_serving`]);
+  // With no serving listed, a multipack ("4 x 12 fl oz") tells us one unit's size.
+  const pack = !p.serving_size ? p.quantity?.match(/^\s*\d+\s*[x×]\s*(.+)$/i) : null;
+  const packMeasure = pack ? measureFromLabel(pack[1]) : null;
+  const label = p.serving_size?.trim() || (packMeasure ? pack![1].trim() : undefined);
+  const amount = n(p.serving_quantity) ?? packMeasure?.amount ?? null;
+  const hasServing = !!label && amount != null && amount > 0;
+
+  // Prefer the label's own serving ("1 can (12 fl oz)"). Many listings give the serving
+  // size but only per-100 figures, so scale those to the serving rather than falling
+  // back to "100 ml", which is not how anyone drinks a can.
+  let basis: "serving" | "scaled" | "100g";
+  if (label && perServing("energy-kcal") != null) basis = "serving";
+  else if (hasServing && per100("energy-kcal") != null) basis = "scaled";
+  else basis = "100g";
+
+  const value = (key: string): number | null => {
+    if (basis === "serving") return perServing(key);
+    const x = per100(key);
+    return x == null ? null : basis === "scaled" ? (x * amount!) / 100 : x;
+  };
+  const kcal = value("energy-kcal");
   if (kcal == null) return null;
 
-  const brand = Array.isArray(p.brands) ? p.brands[0] : p.brands?.split(",")[0];
-  const amount = n(p.serving_quantity);
+  // Search results give brands as tags ("xx:bagels-forever"); make them readable.
+  const rawBrand = (Array.isArray(p.brands) ? p.brands[0] : p.brands?.split(",")[0])?.trim();
+  const tagged = rawBrand?.match(/^[a-z]{2}:(.+)$/);
+  const brand = tagged
+    ? tagged[1].includes("-") || tagged[1] === tagged[1].toLowerCase()
+      ? tagged[1].replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+      : tagged[1]
+    : rawBrand;
   // Drinks are labelled in millilitres, and their "per 100 g" figures are per 100 ml.
   const isLiquid = (u?: string) => !!u && /^(ml|cl|dl|l|fl\s*oz)$/i.test(u.trim());
   const unit: "g" | "ml" =
@@ -53,14 +78,14 @@ export function toDraft(p: OffProduct): FoodDraft | null {
   return {
     barcode: p.code ?? null,
     name,
-    brand: brand?.trim() || null,
-    serving_label: basis === "serving" ? p.serving_size!.trim() : `100 ${unit}`,
-    serving_amount: basis === "serving" ? (amount && amount > 0 ? amount : null) : 100,
+    brand: brand || null,
+    serving_label: basis === "100g" ? `100 ${unit}` : label!,
+    serving_amount: basis === "100g" ? 100 : hasServing ? amount : null,
     serving_unit: unit,
     kcal: Math.round(kcal),
-    protein: round(per("proteins", basis) ?? 0),
-    carbs: round(per("carbohydrates", basis) ?? 0),
-    fat: round(per("fat", basis) ?? 0),
+    protein: round(value("proteins") ?? 0),
+    carbs: round(value("carbohydrates") ?? 0),
+    fat: round(value("fat") ?? 0),
     source: "off",
   };
 }
