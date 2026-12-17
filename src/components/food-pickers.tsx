@@ -12,7 +12,7 @@ import { foodIssues, isPer100, labelUrl } from "@/lib/food-checks";
 import { NUTRIENTS, scaleNutrients, sumNutrients, type NutrientKey, type Nutrients } from "@/lib/nutrients";
 import { useEntries, useMyFoods, useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
-import { MEALS, type Food, type FoodDraft, type Meal } from "@/lib/types";
+import { MEALS, type Food, type FoodDraft, type Macros, type Meal } from "@/lib/types";
 import { fromServings, measureFromLabel, measureOf, roundAmount, toServings, unitLabel, unitsFor, type UnitId } from "@/lib/units";
 
 async function api<T>(query: string): Promise<T> {
@@ -49,6 +49,17 @@ export function FoodList({ foods, onPick }: { foods: FoodDraft[]; onPick: (f: Fo
       </ul>
     </Panel>
   );
+}
+
+/**
+ * Swaps a search result for the copy already in the user's foods, so numbers they
+ * corrected stay corrected. Skipped when the serving differs, as the numbers would too.
+ */
+function preferSaved(found: FoodDraft, mine: Food[]): FoodDraft {
+  const saved = found.barcode ? mine.find((f) => f.barcode === found.barcode) : undefined;
+  if (!saved || saved.serving_label !== found.serving_label) return found;
+  // Copies saved before nutrients were tracked have none; the listing may.
+  return Object.keys(saved.nutrients ?? {}).length ? saved : { ...saved, nutrients: found.nutrients };
 }
 
 export function SearchTab({ onPick }: { onPick: (f: FoodDraft) => void }) {
@@ -101,7 +112,7 @@ export function SearchTab({ onPick }: { onPick: (f: FoodDraft) => void }) {
           ) : remote.error ? (
             <ErrorNote error={remote.error} retry={() => remote.refetch()} />
           ) : remote.data?.length ? (
-            <FoodList foods={remote.data} onPick={onPick} />
+            <FoodList foods={remote.data.map((f) => preferSaved(f, mine.data ?? []))} onPick={onPick} />
           ) : (
             <p className="text-ink-2">No matches with nutrition data. Try fewer words, or add it under New food.</p>
           )}
@@ -212,15 +223,148 @@ export function ScanTab({ onPick, onUnknown }: { onPick: (f: FoodDraft) => void;
   );
 }
 
+type MacroKey = keyof Macros;
+type NutrientText = Partial<Record<NutrientKey, string>>;
+
+const typedNumber = (s: string) => (s.trim() === "" ? 0 : Number(s));
+const isAmount = (s: string) => Number.isFinite(typedNumber(s)) && typedNumber(s) >= 0;
+
+/** Blank means "not on the label", which is different from zero, so blanks are left out. */
+const typedNutrients = (t: NutrientText) =>
+  Object.fromEntries(
+    Object.entries(t)
+      .filter(([, x]) => x.trim() !== "")
+      .map(([k, x]) => [k, Number(x)]),
+  ) as Nutrients;
+
+function MacroInputs({
+  legend,
+  values,
+  onChange,
+}: {
+  legend: string;
+  values: Record<MacroKey, string>;
+  onChange: (key: MacroKey, value: string) => void;
+}) {
+  return (
+    <fieldset>
+      <legend className="mb-1.5 text-sm font-medium text-ink-2">{legend}</legend>
+      <div className="grid grid-cols-4 gap-2">
+        {(
+          [
+            ["kcal", "Calories"],
+            ["protein", "Protein g"],
+            ["carbs", "Carbs g"],
+            ["fat", "Fat g"],
+          ] as const
+        ).map(([k, label]) => (
+          <label key={k}>
+            <input
+              className={`${inputClass} num`}
+              inputMode="decimal"
+              required={k === "kcal"}
+              value={values[k]}
+              onChange={(e) => onChange(k, e.target.value)}
+              aria-label={label}
+            />
+            <span className="mt-1 block text-xs text-ink-2">{label}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function NutrientInputs({ values, onChange }: { values: NutrientText; onChange: (v: NutrientText) => void }) {
+  return (
+    <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+      {NUTRIENTS.map((d) => (
+        <label key={d.key}>
+          <span className="mb-1 block text-xs text-ink-2">
+            {d.label}, {d.unit}
+          </span>
+          <input
+            className={`${inputClass} num`}
+            inputMode="decimal"
+            value={values[d.key] ?? ""}
+            onChange={(e) => onChange({ ...values, [d.key]: e.target.value })}
+          />
+        </label>
+      ))}
+    </div>
+  );
+}
+
+/** Fills in or corrects what a listing says, from the package. Figures are for one serving. */
+function EditNutrition({
+  food,
+  onSave,
+  onCancel,
+}: {
+  food: FoodDraft;
+  onSave: (v: Macros & { nutrients: Nutrients }) => void;
+  onCancel: () => void;
+}) {
+  const [macros, setMacros] = useState<Record<MacroKey, string>>({
+    kcal: String(food.kcal),
+    protein: String(food.protein),
+    carbs: String(food.carbs),
+    fat: String(food.fat),
+  });
+  const [extra, setExtra] = useState<NutrientText>(
+    () => Object.fromEntries(Object.entries(food.nutrients ?? {}).map(([k, x]) => [k, String(x)])) as NutrientText,
+  );
+  const numbersOk = [...Object.values(macros), ...Object.values(extra)].every(isAmount);
+  const nutrients = numbersOk ? typedNutrients(extra) : {};
+  const sugarsOk = nutrients.added_sugar == null || nutrients.sugar == null || nutrients.added_sugar <= nutrients.sugar;
+  const valid = numbersOk && sugarsOk && macros.kcal.trim() !== "";
+
+  return (
+    <form
+      className="anim-in space-y-5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!valid) return;
+        onSave({
+          kcal: typedNumber(macros.kcal),
+          protein: typedNumber(macros.protein),
+          carbs: typedNumber(macros.carbs),
+          fat: typedNumber(macros.fat),
+          nutrients,
+        });
+      }}
+    >
+      <div>
+        <h2 className="text-xl font-semibold">{food.name}</h2>
+        <p className="text-ink-2">Copy these from the package. Leave blank anything it doesn&apos;t list.</p>
+      </div>
+      <MacroInputs
+        legend={isPer100(food) ? `Per ${food.serving_label}` : `For 1 serving, ${food.serving_label}`}
+        values={macros}
+        onChange={(k, x) => setMacros({ ...macros, [k]: x })}
+      />
+      <NutrientInputs values={extra} onChange={setExtra} />
+      {!numbersOk ? <p className="text-sm text-bad">Use plain numbers, zero or more.</p> : null}
+      {!sugarsOk ? (
+        <p className="text-sm text-bad">Added sugars are part of total sugars, so they can&apos;t be higher than the total.</p>
+      ) : null}
+      <div className="flex gap-2">
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button type="submit" variant="primary" disabled={!valid} className="flex-1">
+          Use these numbers
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onCreate: (f: FoodDraft) => void }) {
   const [v, setV] = useState({ name: "", brand: "", serving: "1 serving", amount: "", kcal: "", protein: "", carbs: "", fat: "" });
   const [unit, setUnit] = useState<"g" | "ml">("g");
-  const [extra, setExtra] = useState<Partial<Record<NutrientKey, string>>>({});
+  const [extra, setExtra] = useState<NutrientText>({});
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
-  const n = (s: string) => (s.trim() === "" ? 0 : Number(s));
-  const numbersOk = [v.kcal, v.protein, v.carbs, v.fat, v.amount, ...Object.values(extra)].every(
-    (s) => Number.isFinite(n(s ?? "")) && n(s ?? "") >= 0,
-  );
+  const n = typedNumber;
+  const numbersOk = [v.kcal, v.protein, v.carbs, v.fat, v.amount, ...Object.values(extra)].every(isAmount);
   // Left blank, the amount is read from the serving size when it names one ("1 cup", "250 ml").
   const fromLabel = measureFromLabel(v.serving);
   const valid = v.name.trim() !== "" && v.kcal.trim() !== "" && numbersOk;
@@ -244,12 +388,7 @@ export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onC
           carbs: n(v.carbs),
           fat: n(v.fat),
           source: "custom",
-          // Blank means "not on the label", which is different from zero.
-          nutrients: Object.fromEntries(
-            Object.entries(extra)
-              .filter(([, x]) => x != null && x.trim() !== "")
-              .map(([k, x]) => [k, n(x!)]),
-          ) as Nutrients,
+          nutrients: typedNutrients(extra),
         });
       }}
     >
@@ -299,51 +438,15 @@ export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onC
           </span>
         </Field>
       </div>
-      <fieldset>
-        <legend className="mb-1.5 text-sm font-medium text-ink-2">Per serving</legend>
-        <div className="grid grid-cols-4 gap-2">
-          {(
-            [
-              ["kcal", "Calories"],
-              ["protein", "Protein g"],
-              ["carbs", "Carbs g"],
-              ["fat", "Fat g"],
-            ] as const
-          ).map(([k, label]) => (
-            <label key={k}>
-              <input
-                className={`${inputClass} num`}
-                inputMode="decimal"
-                required={k === "kcal"}
-                value={v[k]}
-                onChange={set(k)}
-                aria-label={label}
-              />
-              <span className="mt-1 block text-xs text-ink-2">{label}</span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
+      <MacroInputs legend="Per serving" values={v} onChange={(k, x) => setV({ ...v, [k]: x })} />
       <details className="group/extra">
         <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-ink-2 select-none hover:text-ink [&::-webkit-details-marker]:hidden">
           <ChevronRight size={16} aria-hidden className="transition-transform duration-200 group-open/extra:rotate-90" />
           More nutrients (optional)
         </summary>
         <p className="mt-2 text-xs text-ink-3">Per serving. Leave blank anything the label doesn&apos;t list.</p>
-        <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">
-          {NUTRIENTS.map((d) => (
-            <label key={d.key}>
-              <span className="mb-1 block text-xs text-ink-2">
-                {d.label}, {d.unit}
-              </span>
-              <input
-                className={`${inputClass} num`}
-                inputMode="decimal"
-                value={extra[d.key] ?? ""}
-                onChange={(e) => setExtra({ ...extra, [d.key]: e.target.value })}
-              />
-            </label>
-          ))}
+        <div className="mt-2">
+          <NutrientInputs values={extra} onChange={setExtra} />
         </div>
       </details>
       {!numbersOk ? <p className="text-sm text-bad">Use plain numbers, zero or more.</p> : null}
@@ -355,7 +458,7 @@ export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onC
 }
 
 export function Confirm({
-  food,
+  food: listed,
   date,
   initialMeal,
   back,
@@ -375,6 +478,10 @@ export function Confirm({
   const router = useRouter();
   const qc = useQueryClient();
   const [meal, setMeal] = useState<Meal>(initialMeal);
+  // The user's own figures, once they correct the listing. Kept with the food when it's logged.
+  const [edits, setEdits] = useState<(Macros & { nutrients: Nutrients }) | null>(null);
+  const [editing, setEditing] = useState(false);
+  const food: FoodDraft = edits ? { ...listed, ...edits } : listed;
   const measure = measureOf(food);
   const issues = foodIssues(food);
   // With no real serving, "1 serving" would silently mean 100 g, so ask for the amount instead.
@@ -404,12 +511,29 @@ export function Confirm({
       if (!saveFood) {
         foodId = null;
       } else if (foodId) {
-        await supabase.from("foods").update({ last_used_at: new Date().toISOString() }).eq("id", foodId);
+        unwrap(
+          await supabase
+            .from("foods")
+            .update({ ...edits, last_used_at: new Date().toISOString() })
+            .eq("id", foodId)
+            .select("id"),
+        );
       } else {
         // Reuse a saved copy of the same barcode instead of saving it twice.
         if (food.barcode) {
           const dupe = unwrap(await supabase.from("foods").select("id").eq("barcode", food.barcode).limit(1)) as { id: string }[];
           foodId = dupe[0]?.id ?? null;
+          if (foodId && edits) {
+            // The saved copy may use another serving size, so the serving goes along with the numbers.
+            const { serving_label, serving_amount, serving_unit } = food;
+            unwrap(
+              await supabase
+                .from("foods")
+                .update({ ...edits, serving_label, serving_amount, serving_unit, last_used_at: new Date().toISOString() })
+                .eq("id", foodId)
+                .select("id"),
+            );
+          }
         }
         if (!foodId) {
           const saved = unwrap(await supabase.from("foods").insert(food).select("id").single()) as { id: string };
@@ -446,6 +570,19 @@ export function Confirm({
       router.push(back);
     },
   });
+
+  if (editing) {
+    return (
+      <EditNutrition
+        food={food}
+        onCancel={() => setEditing(false)}
+        onSave={(v) => {
+          setEdits(v);
+          setEditing(false);
+        }}
+      />
+    );
+  }
 
   return (
     <form
@@ -506,13 +643,28 @@ export function Confirm({
         ))}
       </dl>
 
-      <MoreNutrients
-        key={food.name}
-        values={adds}
-        pinned={["fiber", "added_sugar"]}
-        empty="This listing only gives calories, protein, carbs and fat."
-        className="rounded-lg bg-surface px-4 py-3"
-      />
+      <div>
+        <MoreNutrients
+          key={food.name}
+          values={adds}
+          pinned={["fiber", "added_sugar"]}
+          empty="This listing only gives calories, protein, carbs and fat."
+          className="rounded-lg bg-surface px-4 py-3"
+        />
+        {/* A saved meal's numbers come from its ingredients, so they're edited there. */}
+        {saveFood ? (
+          <p className="mt-2 px-4 text-sm text-ink-2">
+            {edits ? "Using your numbers. They're saved when you log this." : "Something missing or wrong?"}{" "}
+            <button
+              type="button"
+              className="font-semibold text-ink underline underline-offset-2"
+              onClick={() => setEditing(true)}
+            >
+              Edit nutrition
+            </button>
+          </p>
+        ) : null}
+      </div>
 
       <div className="flex items-end gap-3">
         <Field label="Amount" className="w-28">
