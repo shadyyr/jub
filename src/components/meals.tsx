@@ -85,6 +85,12 @@ export function MealsTab({
                         Makes {num(meal.servings_made, 2)} · {meal.meal_items.length}{" "}
                         {meal.meal_items.length === 1 ? "ingredient" : "ingredients"}
                       </span>
+                      {one.nutrients.fiber != null || one.nutrients.added_sugar != null ? (
+                        <span className="num mt-0.5 flex flex-wrap gap-x-3 text-xs text-ink-3">
+                          {one.nutrients.fiber != null ? <span>Fiber {num(one.nutrients.fiber)} g</span> : null}
+                          {one.nutrients.added_sugar != null ? <span>Added sugar {num(one.nutrients.added_sugar)} g</span> : null}
+                        </span>
+                      ) : null}
                     </span>
                     <span className="num text-right">
                       <span className="block font-semibold">{one.kcal}</span>
@@ -381,6 +387,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
             <MoreNutrients
               values={scaleNutrients(sums.total, makesOk ? 1 / makesN : 0)}
               missing={sums.missing}
+              pinned={["fiber", "added_sugar"]}
               empty="None of these ingredients list nutrients beyond calories, protein, carbs and fat."
               className="mt-3 rounded-lg bg-surface px-4 py-3"
             />
