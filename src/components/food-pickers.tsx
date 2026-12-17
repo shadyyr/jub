@@ -9,8 +9,8 @@ import { Button, ErrorNote, Field, Panel, SkeletonRows, inputClass } from "@/com
 import { num } from "@/lib/format";
 import { MoreNutrients } from "@/components/nutrients";
 import { foodIssues, isPer100, labelUrl } from "@/lib/food-checks";
-import { NUTRIENTS, scaleNutrients, type NutrientKey, type Nutrients } from "@/lib/nutrients";
-import { useMyFoods, useProfile } from "@/lib/hooks";
+import { NUTRIENTS, scaleNutrients, sumNutrients, type NutrientKey, type Nutrients } from "@/lib/nutrients";
+import { useEntries, useMyFoods, useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import { MEALS, type Food, type FoodDraft, type Meal } from "@/lib/types";
 import { fromServings, measureFromLabel, measureOf, roundAmount, toServings, unitLabel, unitsFor, type UnitId } from "@/lib/units";
@@ -381,7 +381,9 @@ export function Confirm({
   const per100 = isPer100(food) && !!measure;
   const [unit, setUnit] = useState<UnitId>(per100 ? measure!.unit : "serving");
   const [amount, setAmount] = useState(per100 ? "" : "1");
-  const goal = useProfile().data?.calorie_goal ?? 2000;
+  const profile = useProfile().data;
+  const goal = profile?.calorie_goal ?? 2000;
+  const today = useEntries(date).data;
 
   const parsed = Number(amount);
   const valid = amount.trim() !== "" && Number.isFinite(parsed) && parsed > 0;
@@ -390,6 +392,11 @@ export function Confirm({
   // Typing grams into the servings box is the easiest way to log 100x too much.
   const looksLikeWeight = unit === "serving" && !!measure && valid && parsed >= 10;
   const large = valid && totalKcal >= Math.max(1000, goal * 0.5);
+  const adds = scaleNutrients(food.nutrients, servings);
+  // Where the day's added sugar ends up if this is logged, against the user's limit.
+  const sugarBefore = today ? (sumNutrients(today).total.added_sugar ?? 0) : null;
+  const sugarAfter = sugarBefore != null && adds.added_sugar ? sugarBefore + adds.added_sugar : null;
+  const sugarOver = !!profile && sugarAfter != null && sugarAfter > profile.added_sugar_goal;
 
   const log = useMutation({
     mutationFn: async () => {
@@ -501,7 +508,8 @@ export function Confirm({
 
       <MoreNutrients
         key={food.name}
-        values={scaleNutrients(food.nutrients, servings)}
+        values={adds}
+        pinned={["fiber", "added_sugar"]}
         empty="This listing only gives calories, protein, carbs and fat."
         className="rounded-lg bg-surface px-4 py-3"
       />
@@ -543,7 +551,7 @@ export function Confirm({
         )}
       </div>
 
-      {looksLikeWeight || large ? (
+      {looksLikeWeight || large || sugarOver ? (
         <ul className="space-y-2">
           {looksLikeWeight ? (
             <Note tone="warn">
@@ -555,6 +563,11 @@ export function Confirm({
               >
                 Did you mean {num(parsed)} {unitLabel(measure!.unit)}?
               </button>
+            </Note>
+          ) : null}
+          {sugarOver ? (
+            <Note tone="warn">
+              This takes your added sugar to {num(sugarAfter!)} g today, over your {profile!.added_sugar_goal} g limit.
             </Note>
           ) : null}
           {large ? (

@@ -13,8 +13,11 @@ export function MoreNutrients({
   missing,
   empty,
   goals,
+  pinned,
   className = "",
 }: {
+  /** Shown on the folded line, without goals: what this food adds. */
+  pinned?: NutrientKey[];
   values: Nutrients;
   /** Daily targets: a floor to reach (fiber) or a ceiling to stay under (added sugar). */
   goals?: Partial<Record<NutrientKey, { amount: number; kind: "min" | "max" }>>;
@@ -44,6 +47,14 @@ export function MoreNutrients({
                 </span>
               );
             })}
+          </span>
+        ) : pinned && known.length ? (
+          <span className="num flex basis-full gap-4 pl-[22px] text-xs font-normal whitespace-nowrap text-ink-3">
+            {NUTRIENTS.filter((d) => pinned.includes(d.key)).map((d) => (
+              <span key={d.key}>
+                {d.label.replace(/^Added sugars$/, "Added sugar")} {values[d.key] == null ? "not listed" : `${num(values[d.key]!)} ${d.unit}`}
+              </span>
+            ))}
           </span>
         ) : known.length ? null : (
           <span className="font-normal text-ink-3">· none listed</span>
