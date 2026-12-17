@@ -8,8 +8,9 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button, ErrorNote, LinkButton, PageHeader, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
 import { WeightChart, type ChartPoint } from "@/components/weight-chart";
-import { addDays, dateRange, num, parseYmd, shortDate } from "@/lib/format";
-import { useExercises } from "@/lib/hooks";
+import { addDays, dateRange, dayLabel, num, parseYmd, shortDate, ymd } from "@/lib/format";
+import { useExercises, useProfile } from "@/lib/hooks";
+import { sumNutrients, type Nutrients } from "@/lib/nutrients";
 import { supabase, unwrap } from "@/lib/supabase";
 
 export default function HistoryPage() {
@@ -26,7 +27,7 @@ function History() {
 }
 
 function Overview() {
-  const [view, setView] = useState<"weeks" | "exercises">("weeks");
+  const [view, setView] = useState<"weeks" | "exercises" | "food">("weeks");
   return (
     <>
       <PageHeader title="History" />
@@ -38,11 +39,12 @@ function Overview() {
           options={[
             { value: "weeks", label: "By week" },
             { value: "exercises", label: "By exercise" },
+            { value: "food", label: "Food" },
           ]}
         />
       </div>
       <div key={view} className="anim-in">
-        {view === "weeks" ? <Weeks /> : <ExerciseList />}
+        {view === "weeks" ? <Weeks /> : view === "exercises" ? <ExerciseList /> : <FoodDays />}
       </div>
     </>
   );
@@ -605,5 +607,119 @@ function ExerciseHistory({ id }: { id: string }) {
         </>
       )}
     </>
+  );
+}
+
+type DayEntry = { entry_date: string; kcal: number; servings: number; nutrients: Nutrients | null };
+
+/** The last 30 days of eating, one row per logged day, against the daily goals. */
+function FoodDays() {
+  const profile = useProfile().data;
+  const since = addDays(ymd(), -29);
+  const q = useQuery({
+    queryKey: ["history", "food", since],
+    // Always fresh: food gets logged elsewhere without touching this cache.
+    staleTime: 0,
+    queryFn: async () =>
+      unwrap(
+        await supabase
+          .from("food_entries")
+          .select("entry_date,kcal,servings,nutrients")
+          .gte("entry_date", since)
+          .order("entry_date", { ascending: false }),
+      ) as DayEntry[],
+  });
+
+  if (q.error) return <ErrorNote error={q.error} retry={() => q.refetch()} />;
+  if (q.isLoading || !profile) return <SkeletonRows rows={6} />;
+
+  const byDay = new Map<string, DayEntry[]>();
+  for (const e of q.data!) byDay.set(e.entry_date, [...(byDay.get(e.entry_date) ?? []), e]);
+  const days = [...byDay.entries()].map(([date, list]) => {
+    const { total } = sumNutrients(list);
+    return {
+      date,
+      kcal: list.reduce((n, e) => n + e.kcal * e.servings, 0),
+      fiber: total.fiber ?? 0,
+      sugar: total.added_sugar ?? 0,
+    };
+  });
+
+  if (days.length === 0) {
+    return (
+      <div className="rounded-lg bg-surface p-5">
+        <p className="text-ink-2">Days you log food show up here, with calories, fiber and added sugar against your goals.</p>
+        <LinkButton href="/food" variant="primary" className="mt-4">
+          Go to food
+        </LinkButton>
+      </div>
+    );
+  }
+
+  const avg = (k: "kcal" | "fiber" | "sugar") => days.reduce((n, d) => n + d[k], 0) / days.length;
+  const fiberMet = days.filter((d) => d.fiber >= profile.fiber_goal).length;
+  const sugarOver = days.filter((d) => d.sugar > profile.added_sugar_goal).length;
+
+  return (
+    <div className="space-y-3">
+      <div className="rounded-lg bg-surface p-5">
+        <p className="text-sm font-semibold text-ink-2">
+          Daily average, last 30 days · {days.length} {days.length === 1 ? "day" : "days"} logged
+        </p>
+        <dl className="num mt-3 grid grid-cols-3 gap-3">
+          <div>
+            <dt className="text-xs text-ink-3">Calories</dt>
+            <dd className="text-lg font-bold">{Math.round(avg("kcal")).toLocaleString()}</dd>
+            <dd className="text-xs text-ink-3">goal {profile.calorie_goal.toLocaleString()}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-ink-3">Fiber</dt>
+            <dd className="text-lg font-bold">{Math.round(avg("fiber"))} g</dd>
+            <dd className="text-xs text-ink-3">
+              hit {fiberMet} of {days.length}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs text-ink-3">Added sugar</dt>
+            <dd className={`text-lg font-bold ${avg("sugar") > profile.added_sugar_goal ? "text-bad" : ""}`}>{Math.round(avg("sugar"))} g</dd>
+            <dd className="text-xs text-ink-3">
+              over on {sugarOver} of {days.length}
+            </dd>
+          </div>
+        </dl>
+      </div>
+      <Panel>
+        <ul className="divide-y divide-line">
+          {days.map((d) => {
+            const over = d.sugar > profile.added_sugar_goal;
+            const met = d.fiber >= profile.fiber_goal;
+            return (
+              <li key={d.date}>
+                <Link
+                  href={d.date === ymd() ? "/food" : `/food?date=${d.date}`}
+                  className="flex min-h-16 items-center justify-between gap-3 px-4 py-3 transition-colors duration-150 hover:bg-surface-2"
+                >
+                  <span className="min-w-0">
+                    <span className="block font-medium">{dayLabel(d.date)}</span>
+                    <span className="num mt-0.5 flex flex-wrap gap-x-3 text-xs text-ink-3">
+                      <span className={met ? "text-good" : ""}>
+                        Fiber {num(d.fiber)}/{profile.fiber_goal} g
+                      </span>
+                      <span className={over ? "text-bad" : ""}>
+                        Added sugar {num(d.sugar)}/{profile.added_sugar_goal} g
+                      </span>
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-2 text-sm text-ink-2">
+                    <span className="num whitespace-nowrap">{Math.round(d.kcal).toLocaleString()} kcal</span>
+                    <ChevronRight size={18} className="text-ink-3" aria-hidden />
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      </Panel>
+    </div>
   );
 }
