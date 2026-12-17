@@ -55,8 +55,8 @@ function Setup({ profile }: { profile: Profile }) {
     target: profile.goal_weight_lb?.toString() ?? "",
     rate: profile.rate_lb_per_week,
   }));
-  // The four targets on the last step; filled from the calculation, then editable.
-  const [targets, setTargets] = useState<Record<"calories" | "protein" | "carbs" | "fat", string> | null>(null);
+  // The targets on the last step; filled from the calculation, then editable.
+  const [targets, setTargets] = useState<Record<"calories" | "protein" | "carbs" | "fat" | "fiber" | "sugar", string> | null>(null);
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((old) => ({ ...old, [k]: v }));
 
   const steps = STEPS.filter((s) => s !== "target" || f.goal !== "maintain");
@@ -123,6 +123,8 @@ function Setup({ profile }: { profile: Profile }) {
         protein: String(result.protein),
         carbs: String(result.carbs),
         fat: String(result.fat),
+        fiber: String(fiberAndSugarFor(result.calories).fiber),
+        sugar: String(fiberAndSugarFor(result.calories).addedSugar),
       });
     }
     setStep(to);
@@ -130,10 +132,20 @@ function Setup({ profile }: { profile: Profile }) {
   }
 
   const parsed = targets
-    ? { c: Number(targets.calories), p: Number(targets.protein), cb: Number(targets.carbs), ft: Number(targets.fat) }
+    ? {
+        c: Number(targets.calories),
+        p: Number(targets.protein),
+        cb: Number(targets.carbs),
+        ft: Number(targets.fat),
+        fb: Number(targets.fiber),
+        sg: Number(targets.sugar),
+      }
     : null;
   const targetsValid =
-    !!targets && Object.values(targets).every((v) => v !== "" && Number.isInteger(Number(v)) && Number(v) >= 0 && Number(v) <= 20000);
+    !!targets &&
+    Object.entries(targets).every(
+      ([k, v]) => v !== "" && Number.isInteger(Number(v)) && Number(v) >= 0 && Number(v) <= (k === "fiber" || k === "sugar" ? 1000 : 20000),
+    );
 
   const save = useMutation({
     mutationFn: async (skip: boolean) =>
@@ -149,8 +161,8 @@ function Setup({ profile }: { profile: Profile }) {
                   protein_goal: parsed!.p,
                   carb_goal: parsed!.cb,
                   fat_goal: parsed!.ft,
-                  fiber_goal: fiberAndSugarFor(parsed!.c).fiber,
-                  added_sugar_goal: fiberAndSugarFor(parsed!.c).addedSugar,
+                  fiber_goal: parsed!.fb,
+                  added_sugar_goal: parsed!.sg,
                   sex: f.sex,
                   age,
                   height_in: heightIn,
@@ -342,11 +354,30 @@ function Setup({ profile }: { profile: Profile }) {
                   </label>
                 ))}
               </div>
+              <div className="mt-4 grid grid-cols-2 gap-3 border-t border-line pt-4">
+                {(
+                  [
+                    ["fiber", "Fiber, g", "At least this much"],
+                    ["sugar", "Added sugar, g", "No more than this"],
+                  ] as const
+                ).map(([k, label, hint]) => (
+                  <label key={k} className="block">
+                    <span className="mb-1.5 block text-xs font-semibold text-ink-2">{label}</span>
+                    <input
+                      className={`${inputClass} num font-semibold`}
+                      inputMode="numeric"
+                      value={targets[k]}
+                      onChange={(e) => setTargets({ ...targets, [k]: e.target.value.replace(/\D/g, "") })}
+                    />
+                    <span className="mt-1 block text-xs text-ink-3">{hint}</span>
+                  </label>
+                ))}
+              </div>
             </div>
 
             <dl className="num mt-5 space-y-2 text-sm">
               <Line label="You burn about" value={`${result.maintenance.toLocaleString()} kcal a day`} />
-              {result.adjustment !== 0 ? (
+              {result.adjustment !== 0 && f.goal !== "maintain" ? (
                 <Line
                   label={`${result.adjustment < 0 ? "Minus" : "Plus"} for ${result.effectiveRate} lb a week`}
                   value={`${Math.abs(result.adjustment).toLocaleString()} kcal`}
