@@ -1,4 +1,5 @@
 import type { FoodDraft } from "./types";
+import { kcalFromMacros, plausiblePer100 } from "./food-checks";
 import { measureFromLabel } from "./units";
 
 // Open Food Facts: a free, open product database. No key, no account, no usage cost.
@@ -37,8 +38,13 @@ export function toDraft(p: OffProduct): FoodDraft | null {
   // With no serving listed, a multipack ("4 x 12 fl oz") tells us one unit's size.
   const pack = !p.serving_size ? p.quantity?.match(/^\s*\d+\s*[x×]\s*(.+)$/i) : null;
   const packMeasure = pack ? measureFromLabel(pack[1]) : null;
-  const label = p.serving_size?.trim() || (packMeasure ? pack![1].trim() : undefined);
-  const amount = n(p.serving_quantity) ?? packMeasure?.amount ?? null;
+  // A single small package (a 355 ml can, a 45 g bar) is usually eaten whole.
+  const whole = !p.serving_size && !pack ? measureFromLabel(p.quantity ?? "") : null;
+  const smallPack = whole && whole.amount <= (whole.unit === "ml" ? 600 : 150) ? whole : null;
+  const label =
+    p.serving_size?.trim() ||
+    (packMeasure ? pack![1].trim() : smallPack ? `whole pack (${p.quantity!.trim()})` : undefined);
+  const amount = n(p.serving_quantity) ?? packMeasure?.amount ?? smallPack?.amount ?? null;
   const hasServing = !!label && amount != null && amount > 0;
 
   // Prefer the label's own serving ("1 can (12 fl oz)"). Many listings give the serving
@@ -56,6 +62,9 @@ export function toDraft(p: OffProduct): FoodDraft | null {
   };
   const kcal = value("energy-kcal");
   if (kcal == null) return null;
+  // Drop listings whose numbers are impossible (more than pure fat), usually typed per pack.
+  const kcal100 = basis === "serving" ? (hasServing ? (kcal / amount!) * 100 : null) : per100("energy-kcal");
+  if (kcal100 != null && !plausiblePer100(kcal100)) return null;
 
   // Search results give brands as tags ("xx:bagels-forever"); make them readable.
   const rawBrand = (Array.isArray(p.brands) ? p.brands[0] : p.brands?.split(",")[0])?.trim();
@@ -158,6 +167,10 @@ export function rankResults(query: string, products: OffProduct[]): FoodDraft[] 
     // A little weight for products people actually scan.
     const scans = Number((p as { unique_scans_n?: number }).unique_scans_n) || 0;
     score += Math.log2(1 + scans) * 2;
+    // Prefer listings a beginner can log without guessing: a real serving and macros that add up.
+    if (!/^100 (g|ml)$/.test(draft.serving_label)) score += 8;
+    const fromMacros = kcalFromMacros(draft);
+    if (draft.kcal > 0 && (fromMacros === 0 || Math.abs(draft.kcal - fromMacros) > Math.max(25, draft.kcal * 0.35))) score -= 12;
     // Ties keep the database's order.
     score -= index * 0.01;
     ranked.push({ draft, score, coverage });

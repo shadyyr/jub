@@ -1,13 +1,14 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ScanBarcode, Search } from "lucide-react";
+import { Info, ScanBarcode, Search, TriangleAlert } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Scanner } from "@/components/scanner";
 import { Button, ErrorNote, Field, Panel, SkeletonRows, inputClass } from "@/components/ui";
 import { num } from "@/lib/format";
-import { useMyFoods } from "@/lib/hooks";
+import { foodIssues, isPer100 } from "@/lib/food-checks";
+import { useMyFoods, useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import { MEALS, type Food, type FoodDraft, type Meal } from "@/lib/types";
 import { fromServings, measureFromLabel, measureOf, roundAmount, toServings, unitLabel, unitsFor, type UnitId } from "@/lib/units";
@@ -339,12 +340,20 @@ export function Confirm({
   const qc = useQueryClient();
   const [meal, setMeal] = useState<Meal>(initialMeal);
   const measure = measureOf(food);
-  const [unit, setUnit] = useState<UnitId>("serving");
-  const [amount, setAmount] = useState("1");
+  const issues = foodIssues(food);
+  // With no real serving, "1 serving" would silently mean 100 g, so ask for the amount instead.
+  const per100 = isPer100(food) && !!measure;
+  const [unit, setUnit] = useState<UnitId>(per100 ? measure!.unit : "serving");
+  const [amount, setAmount] = useState(per100 ? "" : "1");
+  const goal = useProfile().data?.calorie_goal ?? 2000;
 
   const parsed = Number(amount);
-  const valid = Number.isFinite(parsed) && parsed > 0;
+  const valid = amount.trim() !== "" && Number.isFinite(parsed) && parsed > 0;
   const servings = !valid ? 0 : toServings(parsed, unit, measure);
+  const totalKcal = food.kcal * servings;
+  // Typing grams into the servings box is the easiest way to log 100x too much.
+  const looksLikeWeight = unit === "serving" && !!measure && valid && parsed >= 10;
+  const large = valid && totalKcal >= Math.max(1000, goal * 0.5);
 
   const log = useMutation({
     mutationFn: async () => {
@@ -404,8 +413,20 @@ export function Confirm({
     >
       <div>
         <h2 className="text-xl font-semibold">{food.name}</h2>
-        <p className="text-ink-2">{[food.brand, `per ${food.serving_label}`].filter(Boolean).join(" · ")}</p>
+        <p className="text-ink-2">
+          {[food.brand, per100 ? `per ${food.serving_label}` : `1 serving = ${food.serving_label}`].filter(Boolean).join(" · ")}
+        </p>
       </div>
+
+      {issues.length ? (
+        <ul className="space-y-2">
+          {issues.map((i) => (
+            <Note key={i.kind} tone={i.kind === "no-serving" ? "info" : "warn"}>
+              {i.text}
+            </Note>
+          ))}
+        </ul>
+      ) : null}
 
       <dl className="grid grid-cols-4 divide-x divide-line rounded-lg bg-surface">
         {(
@@ -435,7 +456,8 @@ export function Confirm({
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
             onFocus={(e) => e.target.select()}
-            aria-invalid={!valid}
+            placeholder={per100 ? (measure!.unit === "ml" ? "e.g. 355" : "e.g. 50") : undefined}
+            aria-invalid={amount !== "" && !valid}
           />
         </Field>
         {measure ? (
@@ -462,6 +484,29 @@ export function Confirm({
         )}
       </div>
 
+      {looksLikeWeight || large ? (
+        <ul className="space-y-2">
+          {looksLikeWeight ? (
+            <Note tone="warn">
+              That&apos;s {num(parsed)} servings of {food.serving_label}.{" "}
+              <button
+                type="button"
+                className="font-semibold text-ink underline underline-offset-2"
+                onClick={() => setUnit(measure!.unit)}
+              >
+                Did you mean {num(parsed)} {unitLabel(measure!.unit)}?
+              </button>
+            </Note>
+          ) : null}
+          {large ? (
+            <Note tone="warn">
+              That&apos;s {Math.round(totalKcal).toLocaleString()} kcal, {totalKcal >= goal ? "more than your whole day" : "over half your day"}. Check the
+              amount and unit before logging.
+            </Note>
+          ) : null}
+        </ul>
+      ) : null}
+
       <Field label="Add to">
         <select className={inputClass} value={meal} onChange={(e) => setMeal(e.target.value as Meal)}>
           {MEALS.map((m) => (
@@ -481,5 +526,15 @@ export function Confirm({
         </Button>
       </div>
     </form>
+  );
+}
+
+function Note({ tone, children }: { tone: "info" | "warn"; children: React.ReactNode }) {
+  const Icon = tone === "warn" ? TriangleAlert : Info;
+  return (
+    <li className="anim-in flex gap-2.5 rounded-lg bg-surface px-4 py-3 text-sm text-ink-2">
+      <Icon size={17} aria-hidden className={`mt-0.5 shrink-0 ${tone === "warn" ? "text-warn" : "text-ink-3"}`} />
+      <span>{children}</span>
+    </li>
   );
 }
