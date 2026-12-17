@@ -5,7 +5,7 @@ import { ArrowLeft } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button, ErrorNote, Field, Segmented, SkeletonRows, inputClass } from "@/components/ui";
-import { ACTIVITY, RATES, calculateGoals, type Activity, type Goal, type Sex } from "@/lib/goals";
+import { ACTIVITY, RATES, calculateGoals, fiberAndSugarFor, type Activity, type Goal, type Sex } from "@/lib/goals";
 import { useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import type { Profile } from "@/lib/types";
@@ -149,6 +149,8 @@ function Setup({ profile }: { profile: Profile }) {
                   protein_goal: parsed!.p,
                   carb_goal: parsed!.cb,
                   fat_goal: parsed!.ft,
+                  fiber_goal: fiberAndSugarFor(parsed!.c).fiber,
+                  added_sugar_goal: fiberAndSugarFor(parsed!.c).addedSugar,
                   sex: f.sex,
                   age,
                   height_in: heightIn,

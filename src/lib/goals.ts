@@ -109,3 +109,14 @@ export function calculateGoals(i: GoalInput): GoalResult {
     weeks,
   };
 }
+
+/**
+ * Fiber and added-sugar targets that scale with calories: 14 g of fiber per 1,000 kcal,
+ * and added sugar under 10% of calories (US dietary guidelines).
+ */
+export function fiberAndSugarFor(calories: number) {
+  return {
+    fiber: Math.round((calories / 1000) * 14),
+    addedSugar: Math.floor((calories * 0.1) / 4),
+  };
+}

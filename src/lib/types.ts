@@ -14,6 +14,10 @@ export type Profile = {
   protein_goal: number;
   carb_goal: number;
   fat_goal: number;
+  /** Grams of fiber to reach each day. */
+  fiber_goal: number;
+  /** Grams of added sugar to stay under each day. */
+  added_sugar_goal: number;
   /** Null until the user has finished or skipped setup. */
   onboarded_at: string | null;
   sex: "male" | "female" | null;

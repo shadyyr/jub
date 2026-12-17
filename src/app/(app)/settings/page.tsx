@@ -59,11 +59,21 @@ export default function SettingsPage() {
 }
 
 const FIELDS = [
-  ["calorie_goal", "Calories", "kcal"],
-  ["protein_goal", "Protein", "g"],
-  ["carb_goal", "Carbs", "g"],
-  ["fat_goal", "Fat", "g"],
+  ["calorie_goal", "Calories", "kcal", ""],
+  ["protein_goal", "Protein", "g", ""],
+  ["carb_goal", "Carbs", "g", ""],
+  ["fat_goal", "Fat", "g", ""],
+  ["fiber_goal", "Fiber", "g", "At least this much"],
+  ["added_sugar_goal", "Added sugar", "g", "No more than this"],
 ] as const;
+const MAX: Record<(typeof FIELDS)[number][0], number> = {
+  calorie_goal: 20000,
+  protein_goal: 20000,
+  carb_goal: 20000,
+  fat_goal: 20000,
+  fiber_goal: 1000,
+  added_sugar_goal: 1000,
+};
 
 function GoalsForm({ profile }: { profile: Profile }) {
   const qc = useQueryClient();
@@ -71,7 +81,7 @@ function GoalsForm({ profile }: { profile: Profile }) {
   const [saved, setSaved] = useState(false);
 
   const parsed = Object.fromEntries(FIELDS.map(([k]) => [k, Number(v[k])])) as Record<(typeof FIELDS)[number][0], number>;
-  const valid = FIELDS.every(([k]) => v[k] !== "" && Number.isInteger(parsed[k]) && parsed[k] >= 0 && parsed[k] <= 20000);
+  const valid = FIELDS.every(([k]) => v[k] !== "" && Number.isInteger(parsed[k]) && parsed[k] >= 0 && parsed[k] <= MAX[k]);
   const dirty = FIELDS.some(([k]) => parsed[k] !== profile[k]);
   const macroKcal = parsed.protein_goal * 4 + parsed.carb_goal * 4 + parsed.fat_goal * 9;
 
@@ -91,7 +101,7 @@ function GoalsForm({ profile }: { profile: Profile }) {
       }}
     >
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {FIELDS.map(([k, label, unit]) => (
+        {FIELDS.map(([k, label, unit, hint]) => (
           <label key={k} className="block">
             <span className="mb-1.5 block text-sm font-medium text-ink-2">
               {label}, {unit}
@@ -105,6 +115,7 @@ function GoalsForm({ profile }: { profile: Profile }) {
                 setSaved(false);
               }}
             />
+            {hint ? <span className="mt-1 block text-xs text-ink-3">{hint}</span> : null}
           </label>
         ))}
       </div>

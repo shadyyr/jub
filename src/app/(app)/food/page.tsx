@@ -11,7 +11,7 @@ import { sumNutrients } from "@/lib/nutrients";
 import { amountText } from "@/lib/units";
 import { useEntries, useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
-import { MEALS, type FoodEntry, type Macros } from "@/lib/types";
+import { MEALS, type FoodEntry, type Macros, type Profile } from "@/lib/types";
 
 export default function FoodPage() {
   return (
@@ -120,7 +120,7 @@ function Summary({
   entries,
 }: {
   eaten: Macros;
-  goal: { calorie_goal: number; protein_goal: number; carb_goal: number; fat_goal: number };
+  goal: Pick<Profile, "calorie_goal" | "protein_goal" | "carb_goal" | "fat_goal" | "fiber_goal" | "added_sugar_goal">;
   entries: FoodEntry[];
 }) {
   const more = sumNutrients(entries);
@@ -167,6 +167,10 @@ function Summary({
       <MoreNutrients
         values={more.total}
         missing={more.missing}
+        goals={{
+          fiber: { amount: goal.fiber_goal, kind: "min" },
+          added_sugar: { amount: goal.added_sugar_goal, kind: "max" },
+        }}
         empty={entries.length ? "None of the foods logged today list more than calories, protein, carbs and fat." : "Log a food to see fiber, sugars, sodium and more."}
         className="mt-5 border-t border-line pt-4"
       />
