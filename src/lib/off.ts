@@ -40,7 +40,7 @@ export function toDraft(p: OffProduct): FoodDraft | null {
   const packMeasure = pack ? measureFromLabel(pack[1]) : null;
   // A single small package (a 355 ml can, a 45 g bar) is usually eaten whole.
   const whole = !p.serving_size && !pack ? measureFromLabel(p.quantity ?? "") : null;
-  const smallPack = whole && whole.amount <= (whole.unit === "ml" ? 600 : 150) ? whole : null;
+  const smallPack = whole && whole.amount <= (whole.unit === "ml" ? 600 : 60) ? whole : null;
   const label =
     p.serving_size?.trim() ||
     (packMeasure ? pack![1].trim() : smallPack ? `whole pack (${p.quantity!.trim()})` : undefined);
@@ -179,6 +179,17 @@ export function rankResults(query: string, products: OffProduct[]): FoodDraft[] 
   // Only fall back to partial matches when nothing contains every word.
   const full = ranked.filter((r) => r.coverage === 1);
   const pool = full.length > 0 ? full : ranked.filter((r) => r.coverage >= 0.5);
+  // Listings of the same food should have similar calories per gram. One far off the
+  // rest (a can at 592 kcal, chips at 52 kcal for 32 g) is almost always a typo.
+  const density = (d: FoodDraft) => (d.serving_amount && d.serving_amount > 0 ? d.kcal / d.serving_amount : null);
+  const densities = pool.map((r) => density(r.draft)).filter((x): x is number => x != null && x > 0).sort((a, b) => a - b);
+  if (densities.length >= 4) {
+    const median = densities[Math.floor(densities.length / 2)];
+    for (const r of pool) {
+      const d = density(r.draft);
+      if (d != null && median > 0 && (d / median > 2.5 || d / median < 0.4)) r.score -= 200;
+    }
+  }
   return pool
     .sort((a, b) => b.score - a.score)
     .slice(0, 30)
