@@ -7,7 +7,7 @@ import { useState } from "react";
 import { Scanner } from "@/components/scanner";
 import { Button, ErrorNote, Field, Panel, SkeletonRows, inputClass } from "@/components/ui";
 import { num } from "@/lib/format";
-import { foodIssues, isPer100 } from "@/lib/food-checks";
+import { foodIssues, isPer100, labelUrl } from "@/lib/food-checks";
 import { useMyFoods, useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import { MEALS, type Food, type FoodDraft, type Meal } from "@/lib/types";
@@ -423,6 +423,21 @@ export function Confirm({
           {issues.map((i) => (
             <Note key={i.kind} tone={i.kind === "no-serving" ? "info" : "warn"}>
               {i.text}
+              {i.kind === "no-serving" ? null : labelUrl(food) ? (
+                <>
+                  {" "}
+                  <a
+                    href={labelUrl(food)!}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-ink underline underline-offset-2"
+                  >
+                    Compare with the label photos
+                  </a>
+                </>
+              ) : (
+                " Check it against the package if you can."
+              )}
             </Note>
           ))}
         </ul>

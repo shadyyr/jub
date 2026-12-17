@@ -29,11 +29,15 @@ export function foodIssues(f: FoodDraft): FoodIssue[] {
   } else if (f.kcal > 0 && fromMacros > 0 && Math.abs(f.kcal - fromMacros) > Math.max(25, f.kcal * 0.35)) {
     issues.push({
       kind: "macros-mismatch",
-      text: `The numbers on this listing don't add up: its protein, carbs and fat come to about ${Math.round(fromMacros)} kcal, not ${f.kcal}. Check it against the package if you can.`,
+      text: `The numbers on this listing don't add up: its protein, carbs and fat come to about ${Math.round(fromMacros)} kcal, not ${f.kcal}.`,
     });
   }
   return issues;
 }
+
+/** The food's Open Food Facts page, which has photos of its nutrition label. */
+export const labelUrl = (f: Pick<FoodDraft, "barcode" | "source">) =>
+  f.source === "off" && f.barcode ? `https://world.openfoodfacts.org/product/${encodeURIComponent(f.barcode)}` : null;
 
 /** Plausible per 100 g: nothing edible beats pure fat at about 900 kcal. */
 export const plausiblePer100 = (kcal: number) => kcal >= 0 && kcal <= 900;
