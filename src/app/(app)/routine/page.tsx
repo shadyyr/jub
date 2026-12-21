@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowLeft, ArrowUp, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useId, useState } from "react";
 import { Button, ErrorNote, Field, LinkButton, Panel, SkeletonRows, inputClass } from "@/components/ui";
 import { useExercises, useRoutines } from "@/lib/hooks";
@@ -425,6 +425,7 @@ function DayEditor({
                 <ExerciseEditor
                   key={x.id}
                   item={x}
+                  library={library}
                   run={run}
                   onUp={i > 0 ? () => swap(x, items[i - 1]) : undefined}
                   onDown={i < items.length - 1 ? () => swap(x, items[i + 1]) : undefined}
@@ -466,11 +467,13 @@ function DayEditor({
 
 function ExerciseEditor({
   item,
+  library,
   run,
   onUp,
   onDown,
 }: {
   item: RoutineDayExercise;
+  library: Exercise[];
   run: Run;
   onUp?: () => void;
   onDown?: () => void;
@@ -479,6 +482,27 @@ function ExerciseEditor({
   const [min, setMin] = useState(String(item.rep_min));
   const [max, setMax] = useState(item.rep_max == null ? "" : String(item.rep_max));
   const name = item.exercises.name;
+  const [renaming, setRenaming] = useState(false);
+  const [newName, setNewName] = useState(name);
+  const wanted = newName.trim();
+  // Typing the name of another exercise you have switches this slot to it, history and all.
+  const existing = library.find((e) => e.id !== item.exercise_id && e.name.toLowerCase() === wanted.toLowerCase());
+  const stopRenaming = () => {
+    setNewName(name);
+    setRenaming(false);
+  };
+
+  function rename() {
+    setRenaming(false);
+    if (!wanted || wanted === name) return setNewName(name);
+    run(async () => {
+      if (existing) {
+        unwrap(await supabase.from("routine_day_exercises").update({ exercise_id: existing.id }).eq("id", item.id).select("id"));
+      } else {
+        unwrap(await supabase.from("exercises").update({ name: wanted }).eq("id", item.exercise_id).select("id"));
+      }
+    });
+  }
 
   const save = (patch: Partial<Pick<RoutineDayExercise, "target_sets" | "rep_min" | "rep_max" | "to_failure">>) =>
     run(async () => unwrap(await supabase.from("routine_day_exercises").update(patch).eq("id", item.id).select("id")));
@@ -501,23 +525,59 @@ function ExerciseEditor({
 
   return (
     <li className="px-4 py-3">
-      <div className="-mr-2.5 flex items-center gap-1">
-        <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
-        <Button variant="quiet" size="icon-sm" aria-label={`Move ${name} up`} disabled={!onUp} onClick={onUp}>
-          <ArrowUp size={16} aria-hidden />
-        </Button>
-        <Button variant="quiet" size="icon-sm" aria-label={`Move ${name} down`} disabled={!onDown} onClick={onDown}>
-          <ArrowDown size={16} aria-hidden />
-        </Button>
-        <Button
-          variant="quiet"
-          size="icon-sm"
-          aria-label={`Remove ${name}`}
-          onClick={() => run(async () => unwrap(await supabase.from("routine_day_exercises").delete().eq("id", item.id).select("id")))}
+      {renaming ? (
+        <form
+          className="space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            rename();
+          }}
         >
-          <X size={16} aria-hidden />
-        </Button>
-      </div>
+          <input
+            className={inputClass}
+            aria-label={`New name for ${name}`}
+            autoFocus
+            onFocus={(e) => e.target.select()}
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && stopRenaming()}
+          />
+          <p className="text-xs text-ink-3">
+            {existing
+              ? `Switches this to ${existing.name}, which you already have, along with its history.`
+              : "Renames it on every day it's on. Its logged sets stay with it."}
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button size="sm" onClick={stopRenaming}>
+              Cancel
+            </Button>
+            <Button size="sm" type="submit" variant="primary" disabled={!wanted}>
+              Save
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <div className="-mr-2.5 flex items-center gap-1">
+          <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
+          <Button variant="quiet" size="icon-sm" aria-label={`Move ${name} up`} disabled={!onUp} onClick={onUp}>
+            <ArrowUp size={16} aria-hidden />
+          </Button>
+          <Button variant="quiet" size="icon-sm" aria-label={`Move ${name} down`} disabled={!onDown} onClick={onDown}>
+            <ArrowDown size={16} aria-hidden />
+          </Button>
+          <Button variant="quiet" size="icon-sm" aria-label={`Edit ${name}`} onClick={() => setRenaming(true)}>
+            <Pencil size={15} aria-hidden />
+          </Button>
+          <Button
+            variant="quiet"
+            size="icon-sm"
+            aria-label={`Remove ${name}`}
+            onClick={() => run(async () => unwrap(await supabase.from("routine_day_exercises").delete().eq("id", item.id).select("id")))}
+          >
+            <X size={16} aria-hidden />
+          </Button>
+        </div>
+      )}
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-ink-2">
         <label className="flex items-center gap-2">
           Sets
