@@ -2,8 +2,9 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowLeft, ArrowUp, Pencil, Plus, Trash2, X } from "lucide-react";
-import { useId, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { Button, ErrorNote, Field, LinkButton, Panel, SkeletonRows, inputClass } from "@/components/ui";
+import { UndoToast, type Toast } from "@/components/undo-toast";
 import { useExercises, useRoutines } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import type { Exercise, Routine, RoutineDay, RoutineDayExercise } from "@/lib/types";
@@ -25,6 +26,20 @@ export default function RoutinePage() {
   const exercises = useExercises();
   const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const closeToast = useCallback(() => setToast(null), []);
+  const notify: Notify = (message, restore) =>
+    setToast({
+      id: Date.now(),
+      message,
+      undo: async () => {
+        await restore();
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: ["routines"] }),
+          qc.invalidateQueries({ queryKey: ["sessions-recent"] }),
+        ]);
+      },
+    });
 
   // Every edit on this page is a small write followed by a refresh of the split.
   const run = useMutation({
@@ -70,6 +85,7 @@ export default function RoutinePage() {
   return (
     <>
       {header}
+      <UndoToast toast={toast} onClose={closeToast} />
       <ErrorNote error={run.error} />
 
       <div className="mb-6 flex flex-wrap items-end gap-2">
@@ -97,6 +113,7 @@ export default function RoutinePage() {
         library={exercises.data ?? []}
         busy={run.isPending}
         run={(fn) => run.mutate(fn)}
+        notify={notify}
         onDeleted={() => setSelected(null)}
       />
     </>
@@ -183,18 +200,34 @@ function NewRoutine({
 }
 
 type Run = (fn: () => Promise<unknown>) => void;
+/** Shows an undo note; `restore` puts back what was just removed. */
+type Notify = (message: string, restore: () => Promise<void>) => void;
+
+/** The stored columns of an exercise slot, to put one back exactly as it was. */
+const slotRow = (x: RoutineDayExercise) => ({
+  id: x.id,
+  routine_day_id: x.routine_day_id,
+  exercise_id: x.exercise_id,
+  position: x.position,
+  target_sets: x.target_sets,
+  rep_min: x.rep_min,
+  rep_max: x.rep_max,
+  to_failure: x.to_failure,
+});
 
 function RoutineEditor({
   routine,
   library,
   busy,
   run,
+  notify,
   onDeleted,
 }: {
   routine: Routine;
   library: Exercise[];
   busy: boolean;
   run: Run;
+  notify: Notify;
   onDeleted: () => void;
 }) {
   const [name, setName] = useState(routine.name);
@@ -254,6 +287,7 @@ function RoutineEditor({
           day={day}
           library={library}
           run={run}
+          notify={notify}
           onUp={i > 0 ? () => swapDays(day, days[i - 1]) : undefined}
           onDown={i < days.length - 1 ? () => swapDays(day, days[i + 1]) : undefined}
         />
@@ -336,12 +370,14 @@ function DayEditor({
   day,
   library,
   run,
+  notify,
   onUp,
   onDown,
 }: {
   day: RoutineDay;
   library: Exercise[];
   run: Run;
+  notify: Notify;
   onUp?: () => void;
   onDown?: () => void;
 }) {
@@ -409,7 +445,29 @@ function DayEditor({
           variant="danger"
           size="icon-sm"
           aria-label={`Remove ${day.name}`}
-          onClick={() => run(async () => unwrap(await supabase.from("routine_days").delete().eq("id", day.id).select("id")))}
+          onClick={() =>
+            run(async () => {
+              // Deleting a day unlinks the workouts logged on it, so note them to link back on undo.
+              const logged = unwrap(
+                await supabase.from("workout_sessions").select("id").eq("routine_day_id", day.id),
+              ) as { id: string }[];
+              unwrap(await supabase.from("routine_days").delete().eq("id", day.id).select("id"));
+              notify(`Removed ${day.name}`, async () => {
+                const { id, routine_id, name, position, is_rest } = day;
+                unwrap(await supabase.from("routine_days").insert({ id, routine_id, name, position, is_rest }).select("id"));
+                if (items.length) unwrap(await supabase.from("routine_day_exercises").insert(items.map(slotRow)).select("id"));
+                if (logged.length) {
+                  unwrap(
+                    await supabase
+                      .from("workout_sessions")
+                      .update({ routine_day_id: id })
+                      .in("id", logged.map((x) => x.id))
+                      .select("id"),
+                  );
+                }
+              });
+            })
+          }
         >
           <Trash2 size={16} aria-hidden />
         </Button>
@@ -427,6 +485,8 @@ function DayEditor({
                   item={x}
                   library={library}
                   run={run}
+                  notify={notify}
+                  dayName={day.name}
                   onUp={i > 0 ? () => swap(x, items[i - 1]) : undefined}
                   onDown={i < items.length - 1 ? () => swap(x, items[i + 1]) : undefined}
                 />
@@ -469,12 +529,16 @@ function ExerciseEditor({
   item,
   library,
   run,
+  notify,
+  dayName,
   onUp,
   onDown,
 }: {
   item: RoutineDayExercise;
   library: Exercise[];
   run: Run;
+  notify: Notify;
+  dayName: string;
   onUp?: () => void;
   onDown?: () => void;
 }) {
@@ -572,7 +636,14 @@ function ExerciseEditor({
             variant="quiet"
             size="icon-sm"
             aria-label={`Remove ${name}`}
-            onClick={() => run(async () => unwrap(await supabase.from("routine_day_exercises").delete().eq("id", item.id).select("id")))}
+            onClick={() =>
+              run(async () => {
+                unwrap(await supabase.from("routine_day_exercises").delete().eq("id", item.id).select("id"));
+                notify(`Removed ${name} from ${dayName}`, async () => {
+                  unwrap(await supabase.from("routine_day_exercises").insert(slotRow(item)).select("id"));
+                });
+              })
+            }
           >
             <X size={16} aria-hidden />
           </Button>
