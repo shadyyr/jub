@@ -1,10 +1,10 @@
 "use client";
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Check, Equal, Plus, SlidersHorizontal } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Equal, Minus, Plus, SlidersHorizontal } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button, ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows } from "@/components/ui";
-import { num, repRange, shortDate, ymd } from "@/lib/format";
+import { addDays, num, parseYmd, repRange, shortDate, ymd } from "@/lib/format";
 import { useRoutines } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import type {
@@ -72,6 +72,14 @@ export default function WorkoutPage() {
       }
     }
   }
+  // When each day comes up if you train one a day from here, rest days included. The day in
+  // progress (or next up) is today, unless today's workout is already done.
+  const today = ymd();
+  const startId = open?.routine_day_id ?? nextId;
+  const start = !open && lastDone?.session_date === today ? addDays(today, 1) : today;
+  const at = Math.max(0, days.findIndex((d) => d.id === startId));
+  const dateOf = (i: number) => addDays(start, (i - at + days.length) % days.length);
+
   const dayId = chosen ?? open?.routine_day_id ?? nextId;
   const day = days.find((d) => d.id === dayId) ?? training[0];
   const session = open && open.routine_day_id === day.id ? open : null;
@@ -86,8 +94,9 @@ export default function WorkoutPage() {
       </PageHeader>
 
       <div role="tablist" aria-label={`${routine.name} days`} className="-mx-4 mb-5 flex gap-1.5 overflow-x-auto px-4 pt-1 [scrollbar-width:none] md:mx-0 md:px-0 [&::-webkit-scrollbar]:hidden">
-        {days.map((d) => {
+        {days.map((d, i) => {
           const selected = d.id === day.id;
+          const date = dateOf(i);
           return (
             <button
               key={d.id}
@@ -98,18 +107,25 @@ export default function WorkoutPage() {
                 setChosen(d.id);
                 setFinished(null);
               }}
-              className={`relative h-10 shrink-0 rounded-full px-4 text-base font-semibold transition-colors duration-150 ${
-                selected
-                  ? "bg-ink text-bg"
-                  : d.is_rest
-                    ? "text-ink-3 hover:text-ink-2"
-                    : "bg-surface-2 text-ink-2 hover:text-ink"
-              }`}
+              className="group/tab flex shrink-0 flex-col items-center gap-1"
             >
-              {d.name}
-              {d.id === nextId && !selected ? (
-                <span aria-label="next up" className="absolute -top-1 -right-1 size-2.5 rounded-full border-2 border-bg bg-accent" />
-              ) : null}
+              <span className={`num text-xs font-medium ${date === today ? "text-ink" : "text-ink-3"}`}>
+                {dateLabel(date, today)}
+              </span>
+              <span
+                className={`relative flex h-10 items-center rounded-full px-4 text-base font-semibold transition-colors duration-150 ${
+                  selected
+                    ? "bg-ink text-bg"
+                    : d.is_rest
+                      ? "text-ink-3 group-hover/tab:text-ink-2"
+                      : "bg-surface-2 text-ink-2 group-hover/tab:text-ink"
+                }`}
+              >
+                {d.name}
+                {d.id === nextId && !selected ? (
+                  <span aria-label="next up" className="absolute -top-1 -right-1 size-2.5 rounded-full border-2 border-bg bg-accent" />
+                ) : null}
+              </span>
             </button>
           );
         })}
@@ -145,6 +161,14 @@ export default function WorkoutPage() {
       )}
     </>
   );
+}
+
+/** "Today", "Tomorrow", then "Tue 22", short enough to sit above a day tab. */
+function dateLabel(date: string, today: string): string {
+  if (date === today) return "Today";
+  if (date === addDays(today, 1)) return "Tomorrow";
+  const d = parseYmd(date);
+  return `${d.toLocaleDateString(undefined, { weekday: "short" })} ${d.getDate()}`;
 }
 
 type StatusRow = { exercise_id: string; status: ExerciseStatus };
@@ -411,11 +435,25 @@ function ExerciseCard({
               );
             })}
           </ol>
-          <div className="px-4 pt-1 pb-4">
+          <div className="flex gap-2 px-4 pt-1 pb-4">
             <Button size="sm" onClick={() => setRows(rows + 1)} disabled={rows >= 20}>
               <Plus size={16} aria-hidden />
               Add set
             </Button>
+            {/* Only sets added beyond the plan can be taken away again. */}
+            {rows > rde.target_sets ? (
+              <Button
+                size="sm"
+                onClick={() => {
+                  // The last row goes, and anything logged in it with it.
+                  if (logs.some((l) => l.set_number === rows)) onClear(rows);
+                  setRows(rows - 1);
+                }}
+              >
+                <Minus size={16} aria-hidden />
+                Remove set
+              </Button>
+            ) : null}
           </div>
         </>
       )}
