@@ -69,6 +69,9 @@ const sessionRow = (s: WeekSession) => ({
   started_at: s.started_at,
   completed_at: s.completed_at,
 });
+/** A day that was missed altogether: nothing logged and every exercise skipped. */
+const isSkippedDay = (s: WeekSession) =>
+  s.set_logs.length === 0 && s.session_exercise_status.length > 0 && s.session_exercise_status.every((x) => x.status === "skipped");
 const setRows = (s: WeekSession, exerciseId?: string) =>
   s.set_logs
     .filter((x) => !exerciseId || x.exercise_id === exerciseId)
@@ -225,6 +228,8 @@ function Weeks() {
       {ordered.map(([week, list], i) => {
         const from = addDays(start, (week - 1) * 7);
         const sets = list.reduce((n, s) => n + s.set_logs.length, 0);
+        const skipped = list.filter(isSkippedDay).length;
+        const workouts = list.length - skipped;
         return (
           <details key={week} open={i === 0} className="group/week rounded-lg bg-surface">
             <summary className="flex min-h-16 cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-4 py-3 select-none [&::-webkit-details-marker]:hidden">
@@ -236,7 +241,8 @@ function Weeks() {
               </span>
               <span className="flex shrink-0 items-center gap-2 text-sm text-ink-2">
                 <span className="num whitespace-nowrap">
-                  {list.length} {list.length === 1 ? "workout" : "workouts"} · {sets} {sets === 1 ? "set" : "sets"}
+                  {workouts} {workouts === 1 ? "workout" : "workouts"} · {sets} {sets === 1 ? "set" : "sets"}
+                  {skipped ? <span className="block text-right text-warn">{skipped} skipped</span> : null}
                 </span>
                 <ChevronRight size={18} aria-hidden className="transition-transform duration-200 group-open/week:rotate-90" />
               </span>
@@ -294,9 +300,13 @@ function SessionBlock({
           <span className="block text-sm text-ink-2">{shortDate(session.session_date)}</span>
         </span>
         <span className="flex items-center gap-2 text-sm text-ink-2">
-          <span className="num">
-            {lines.size} {lines.size === 1 ? "exercise" : "exercises"}
-          </span>
+          {isSkippedDay(session) ? (
+            <span className="font-semibold text-warn">Skipped</span>
+          ) : (
+            <span className="num">
+              {lines.size} {lines.size === 1 ? "exercise" : "exercises"}
+            </span>
+          )}
           <ChevronRight size={16} aria-hidden className="transition-transform duration-200 group-open/day:rotate-90" />
         </span>
       </summary>
