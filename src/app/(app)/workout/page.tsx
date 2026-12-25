@@ -1,15 +1,17 @@
 "use client";
 
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Check, Equal, Minus, Plus, SlidersHorizontal } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows } from "@/components/ui";
 import { addDays, num, parseYmd, repRange, shortDate, ymd } from "@/lib/format";
-import { useRoutines } from "@/lib/hooks";
+import { useRoutines, useToday } from "@/lib/hooks";
+import { scheduleOf } from "@/lib/schedule";
 import { supabase, unwrap } from "@/lib/supabase";
 import type {
   ExerciseStatus,
   LastSet,
+  Routine,
   RoutineDay,
   RoutineDayExercise,
   SetLog,
@@ -17,16 +19,23 @@ import type {
 } from "@/lib/types";
 
 export default function WorkoutPage() {
+  const today = useToday();
+  // A new day starts the page over, on the day of the split that has come up.
+  return <Workout key={today} today={today} />;
+}
+
+function Workout({ today }: { today: string }) {
   const routines = useRoutines();
   const recent = useQuery({
     queryKey: ["sessions-recent"],
     queryFn: async () =>
       unwrap(
-        await supabase.from("workout_sessions").select("*").order("started_at", { ascending: false }).limit(10),
+        await supabase.from("workout_sessions").select("*").order("session_date", { ascending: false }).order("started_at", { ascending: false }).limit(10),
       ) as WorkoutSession[],
   });
   const [chosen, setChosen] = useState<string | null>(null);
   const [finished, setFinished] = useState<string | null>(null);
+  useMarkMissed(routines, recent, today);
 
   if (routines.isLoading || recent.isLoading) return <SkeletonRows rows={6} />;
   if (routines.error || recent.error) {
@@ -55,32 +64,8 @@ export default function WorkoutPage() {
     );
   }
 
-  const open = recent.data?.find((s) => !s.completed_at && days.some((d) => d.id === s.routine_day_id));
-  const lastDone = recent.data?.find((s) => s.completed_at && days.some((d) => d.id === s.routine_day_id));
-
-  // Next up: the training day after the one you finished most recently, wrapping around.
-  // Days with no exercises yet are passed over, the same as rest days.
-  const usable = (d: RoutineDay) => !d.is_rest && d.routine_day_exercises.length > 0;
-  let nextId = (training.find(usable) ?? training[0]).id;
-  if (lastDone) {
-    const at = days.findIndex((d) => d.id === lastDone.routine_day_id);
-    for (let i = 1; i <= days.length; i++) {
-      const d = days[(at + i) % days.length];
-      if (usable(d)) {
-        nextId = d.id;
-        break;
-      }
-    }
-  }
-  // When each day comes up if you train one a day from here, rest days included. The day in
-  // progress (or next up) is today, unless today's workout is already done.
-  const today = ymd();
-  const startId = open?.routine_day_id ?? nextId;
-  const start = !open && lastDone?.session_date === today ? addDays(today, 1) : today;
-  const at = Math.max(0, days.findIndex((d) => d.id === startId));
-  const dateOf = (i: number) => addDays(start, (i - at + days.length) % days.length);
-
-  const dayId = chosen ?? open?.routine_day_id ?? nextId;
+  const { open, currentId, nextId, dates } = scheduleOf(routine, recent.data ?? [], today);
+  const dayId = chosen ?? currentId;
   const day = days.find((d) => d.id === dayId) ?? training[0];
   const session = open && open.routine_day_id === day.id ? open : null;
 
@@ -93,10 +78,10 @@ export default function WorkoutPage() {
         </LinkButton>
       </PageHeader>
 
-      <div role="tablist" aria-label={`${routine.name} days`} className="-mx-4 mb-5 flex gap-1.5 overflow-x-auto px-4 pt-1 [scrollbar-width:none] md:mx-0 md:px-0 [&::-webkit-scrollbar]:hidden">
-        {days.map((d, i) => {
+      <div ref={showSelectedTab} role="tablist" aria-label={`${routine.name} days`} className="-mx-4 mb-5 flex gap-1.5 overflow-x-auto px-4 pt-1 [scrollbar-width:none] md:mx-0 md:px-0 [&::-webkit-scrollbar]:hidden">
+        {days.map((d) => {
           const selected = d.id === day.id;
-          const date = dateOf(i);
+          const date = dates.get(d.id)!;
           return (
             <button
               key={d.id}
@@ -161,6 +146,39 @@ export default function WorkoutPage() {
       )}
     </>
   );
+}
+
+/**
+ * Records the training days that passed with nothing logged as skipped. The page does not wait
+ * for it, and if it fails it is tried again on the next visit.
+ */
+function useMarkMissed(routines: UseQueryResult<Routine[]>, recent: UseQueryResult<WorkoutSession[]>, today: string) {
+  const qc = useQueryClient();
+  const asked = useRef(false);
+  // Only act on what the server says now, never on a cached list that may miss a workout.
+  const settled = routines.isSuccess && recent.isSuccess && !routines.isFetching && !recent.isFetching;
+  useEffect(() => {
+    const routine = routines.data?.find((r) => r.is_active);
+    if (!settled || asked.current || !routine?.routine_days.length) return;
+    const { missed } = scheduleOf(routine, recent.data ?? [], today);
+    if (missed.length === 0) return;
+    asked.current = true;
+    supabase
+      .rpc("mark_missed_days", { p_routine: routine.id, p_through: addDays(today, -1), p_days: missed })
+      .then(({ data }) => {
+        if (!data) return;
+        qc.invalidateQueries({ queryKey: ["sessions-recent"] });
+        qc.invalidateQueries({ queryKey: ["history"] });
+      });
+  }, [settled, routines.data, recent.data, today, qc]);
+}
+
+/** On first show, brings the selected day into view when the row is wider than the screen. */
+function showSelectedTab(row: HTMLDivElement | null) {
+  const tab = row?.querySelector<HTMLElement>('[aria-selected="true"]');
+  if (!row || !tab) return;
+  const from = tab.getBoundingClientRect().left - row.getBoundingClientRect().left + row.scrollLeft;
+  row.scrollLeft = from - (row.clientWidth - tab.offsetWidth) / 2;
 }
 
 /** "Today", "Tomorrow", then "Tue 22", short enough to sit above a day tab. */

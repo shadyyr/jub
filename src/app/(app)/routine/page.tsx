@@ -5,6 +5,7 @@ import { ArrowDown, ArrowLeft, ArrowUp, Pencil, Plus, Trash2, X } from "lucide-r
 import { useCallback, useId, useState } from "react";
 import { Button, ErrorNote, Field, LinkButton, Panel, SkeletonRows, inputClass } from "@/components/ui";
 import { UndoToast, type Toast } from "@/components/undo-toast";
+import { ymd } from "@/lib/format";
 import { useExercises, useRoutines } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import type { Exercise, Routine, RoutineDay, RoutineDayExercise } from "@/lib/types";
@@ -139,7 +140,7 @@ function NewRoutine({
       const routine = unwrap(
         await supabase
           .from("routines")
-          .insert({ name: name.trim() || (t.days.length ? t.label : "My split"), is_active: true })
+          .insert({ name: name.trim() || (t.days.length ? t.label : "My split"), is_active: true, schedule_from: ymd() })
           .select("id")
           .single(),
       ) as { id: string };
@@ -266,7 +267,7 @@ function RoutineEditor({
             onClick={() =>
               run(async () => {
                 await supabase.from("routines").update({ is_active: false }).eq("is_active", true);
-                unwrap(await supabase.from("routines").update({ is_active: true }).eq("id", routine.id).select("id"));
+                unwrap(await supabase.from("routines").update({ is_active: true, schedule_from: ymd() }).eq("id", routine.id).select("id"));
               })
             }
           >

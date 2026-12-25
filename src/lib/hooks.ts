@@ -1,9 +1,25 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
 import { useAuth } from "@/components/providers";
+import { ymd } from "./format";
 import { supabase, unwrap } from "./supabase";
 import type { Exercise, Food, FoodEntry, Profile, Routine, SavedMeal } from "./types";
+
+function onClock(check: () => void) {
+  const timer = setInterval(check, 60_000);
+  document.addEventListener("visibilitychange", check);
+  return () => {
+    clearInterval(timer);
+    document.removeEventListener("visibilitychange", check);
+  };
+}
+
+/** Today's date, kept right while the app stays open past midnight or comes back from the background. */
+export function useToday(): string {
+  return useSyncExternalStore(onClock, () => ymd(), () => ymd());
+}
 
 export function useProfile() {
   const { user } = useAuth();
@@ -47,7 +63,7 @@ export function useExercises() {
   });
 }
 
-const ROUTINE_SELECT = "id,name,is_active,routine_days(*,routine_day_exercises(*,exercises(id,name)))";
+const ROUTINE_SELECT = "id,name,is_active,schedule_from,routine_days(*,routine_day_exercises(*,exercises(id,name)))";
 
 function sortRoutine(r: Routine): Routine {
   r.routine_days.sort((a, b) => a.position - b.position);
