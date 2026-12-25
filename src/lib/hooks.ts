@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
 import { useAuth } from "@/components/providers";
 import { ymd } from "./format";
 import { supabase, unwrap } from "./supabase";
-import type { Exercise, Food, FoodEntry, Profile, Routine, SavedMeal } from "./types";
+import type { Exercise, Food, FoodEntry, Profile, Routine, SavedMeal, WorkoutSession } from "./types";
 
 function onClock(check: () => void) {
   const timer = setInterval(check, 60_000);
@@ -63,7 +63,7 @@ export function useExercises() {
   });
 }
 
-const ROUTINE_SELECT = "id,name,is_active,schedule_from,routine_days(*,routine_day_exercises(*,exercises(id,name)))";
+const ROUTINE_SELECT = "id,name,is_active,schedule_from,starts_on,starts_on_set_at,routine_days(*,routine_day_exercises(*,exercises(id,name)))";
 
 function sortRoutine(r: Routine): Routine {
   r.routine_days.sort((a, b) => a.position - b.position);
@@ -79,6 +79,22 @@ export function useRoutines() {
       const rows = unwrap(await supabase.from("routines").select(ROUTINE_SELECT).order("created_at")) as unknown as Routine[];
       return rows.map(sortRoutine);
     },
+  });
+}
+
+/** The latest workouts, newest first: enough to tell where the split has got to. */
+export function useRecentSessions() {
+  return useQuery({
+    queryKey: ["sessions-recent"],
+    queryFn: async () =>
+      unwrap(
+        await supabase
+          .from("workout_sessions")
+          .select("*")
+          .order("session_date", { ascending: false })
+          .order("started_at", { ascending: false })
+          .limit(10),
+      ) as WorkoutSession[],
   });
 }
 
