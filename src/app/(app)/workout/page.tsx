@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, Check, Equal, Minus, Plus, SlidersHorizontal } from
 import { useEffect, useRef, useState } from "react";
 import { Button, ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows } from "@/components/ui";
 import { addDays, num, parseYmd, repRange, shortDate, ymd } from "@/lib/format";
-import { useRoutines, useToday } from "@/lib/hooks";
+import { useRecentSessions, useRoutines, useToday } from "@/lib/hooks";
 import { scheduleOf } from "@/lib/schedule";
 import { supabase, unwrap } from "@/lib/supabase";
 import type {
@@ -26,13 +26,7 @@ export default function WorkoutPage() {
 
 function Workout({ today }: { today: string }) {
   const routines = useRoutines();
-  const recent = useQuery({
-    queryKey: ["sessions-recent"],
-    queryFn: async () =>
-      unwrap(
-        await supabase.from("workout_sessions").select("*").order("session_date", { ascending: false }).order("started_at", { ascending: false }).limit(10),
-      ) as WorkoutSession[],
-  });
+  const recent = useRecentSessions();
   const [chosen, setChosen] = useState<string | null>(null);
   const [finished, setFinished] = useState<string | null>(null);
   useMarkMissed(routines, recent, today);

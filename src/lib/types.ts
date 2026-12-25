@@ -94,6 +94,9 @@ export type Routine = {
   is_active: boolean;
   /** When the split was last put into use; missed days are only counted from here. */
   schedule_from: string | null;
+  /** The date the first day of the split falls on, if one was chosen, and when it was chosen. */
+  starts_on: string | null;
+  starts_on_set_at: string | null;
   routine_days: RoutineDay[];
 };
 

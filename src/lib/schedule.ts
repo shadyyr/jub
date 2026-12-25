@@ -1,4 +1,4 @@
-import { addDays, parseYmd } from "./format";
+import { addDays, parseYmd, ymd } from "./format";
 import type { Routine, RoutineDay, WorkoutSession } from "./types";
 
 /** A workout left open keeps going past midnight for this long, then counts as over. */
@@ -26,43 +26,69 @@ export const isTrainable = (d: RoutineDay) => !d.is_rest && d.routine_day_exerci
 
 /**
  * Lays the split over the calendar, one day of the split per date, rest days included.
- * It carries on from the last workout logged on the split and keeps moving whether or not
- * anything is logged. `recent` is newest first.
+ * It counts from the chosen start date, or from the last workout logged on the split if that
+ * came later, and keeps moving whether or not anything is logged. `recent` is newest first.
  */
 export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: string, now = Date.now()): Schedule {
   const days = routine.routine_days;
   const n = days.length;
   const wrap = (i: number) => ((i % n) + n) % n;
-  const last = recent.find((s) => days.some((d) => d.id === s.routine_day_id));
+  const slotOf = (s: WorkoutSession) => days.findIndex((d) => d.id === s.routine_day_id);
+  const last = recent.find((s) => slotOf(s) >= 0);
   const open =
     last && !last.completed_at && (last.session_date >= today || now - Date.parse(last.started_at) < OPEN_FOR_MS)
       ? last
       : null;
+  const startsOn = routine.starts_on;
+  const setAt = routine.starts_on_set_at;
+  // The chosen date holds until a workout is logged after choosing it, on or past that date.
+  const fromStart =
+    !!startsOn && (!last || last.session_date < startsOn || (!!setAt && Date.parse(last.started_at) < Date.parse(setAt)));
 
   // `slot` is the day of the split that falls on `date`.
   let slot: number;
   let date = today;
-  const missed: Schedule["missed"] = [];
-  if (!last) {
-    // Nothing logged on this split yet, so it waits at its first training day.
-    slot = Math.max(0, days.findIndex(isTrainable));
-  } else {
-    slot = days.findIndex((d) => d.id === last.routine_day_id);
-    if (!open) {
-      // The split resumes the day after the latest workout of any kind, or when it was put into use.
-      slot += 1;
-      date = addDays(recent[0].session_date > last.session_date ? recent[0].session_date : last.session_date, 1);
-      if (routine.schedule_from && routine.schedule_from > date) date = routine.schedule_from;
-      const gap = daysBetween(date, today);
-      if (gap > 0) {
-        for (let i = Math.max(0, gap - MAX_DAYS_BACK); i < gap; i++) {
-          const d = days[wrap(slot + i)];
-          if (isTrainable(d)) missed.push({ day_id: d.id, date: addDays(date, i) });
-        }
-        slot += gap;
-        date = today;
+  // The first date that can count as missed.
+  let missedFrom = today;
+  const afterLatest = recent.length ? addDays(recent[0].session_date, 1) : null;
+  if (open) {
+    slot = slotOf(open);
+  } else if (fromStart) {
+    if (startsOn > today) {
+      slot = 0;
+      date = startsOn;
+    } else {
+      slot = daysBetween(startsOn, today);
+      // Today's day is already done, so what matters is tomorrow's.
+      if (last?.session_date === today && slotOf(last) === wrap(slot)) {
+        slot += 1;
+        date = addDays(today, 1);
       }
     }
+    // Dates before the start, or before anything was planned, were never missed.
+    const planned = afterLatest ?? (setAt ? ymd(new Date(setAt)) : today);
+    missedFrom = planned > startsOn ? planned : startsOn;
+  } else if (last) {
+    // The split resumes the day after the latest workout of any kind.
+    slot = slotOf(last) + 1;
+    date = afterLatest!;
+    if (routine.schedule_from && routine.schedule_from > date) date = routine.schedule_from;
+    missedFrom = date;
+    const gap = daysBetween(date, today);
+    if (gap > 0) {
+      slot += gap;
+      date = today;
+    }
+  } else {
+    // Nothing logged on this split yet, so it waits at its first training day.
+    slot = Math.max(0, days.findIndex(isTrainable));
+  }
+  if (routine.schedule_from && routine.schedule_from > missedFrom) missedFrom = routine.schedule_from;
+
+  const missed: Schedule["missed"] = [];
+  for (let back = Math.min(MAX_DAYS_BACK, daysBetween(missedFrom, today)); back > 0; back--) {
+    const d = days[wrap(slot - back)];
+    if (isTrainable(d)) missed.push({ day_id: d.id, date: addDays(today, -back) });
   }
 
   const current = days[wrap(slot)];

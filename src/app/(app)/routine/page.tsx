@@ -5,8 +5,9 @@ import { ArrowDown, ArrowLeft, ArrowUp, Pencil, Plus, Trash2, X } from "lucide-r
 import { useCallback, useId, useState } from "react";
 import { Button, ErrorNote, Field, LinkButton, Panel, SkeletonRows, inputClass } from "@/components/ui";
 import { UndoToast, type Toast } from "@/components/undo-toast";
-import { ymd } from "@/lib/format";
-import { useExercises, useRoutines } from "@/lib/hooks";
+import { parseYmd, shortDate, ymd } from "@/lib/format";
+import { useExercises, useRecentSessions, useRoutines, useToday } from "@/lib/hooks";
+import { scheduleOf } from "@/lib/schedule";
 import { supabase, unwrap } from "@/lib/supabase";
 import type { Exercise, Routine, RoutineDay, RoutineDayExercise } from "@/lib/types";
 
@@ -276,6 +277,8 @@ function RoutineEditor({
         )}
       </div>
 
+      {days.length > 0 ? <StartDate key={routine.starts_on} routine={routine} busy={busy} run={run} /> : null}
+
       {days.length === 0 ? (
         <p className="rounded-lg bg-surface p-5 text-ink-2">
           No days yet. Add your first training day below.
@@ -363,6 +366,70 @@ function RoutineEditor({
           </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Picks the date the first day of the split falls on; the other days line up from there. */
+function StartDate({ routine, busy, run }: { routine: Routine; busy: boolean; run: Run }) {
+  const id = useId();
+  const today = useToday();
+  const recent = useRecentSessions();
+  const [value, setValue] = useState(routine.starts_on ?? "");
+  const days = routine.routine_days;
+  const save = (starts_on: string | null) =>
+    run(async () =>
+      unwrap(
+        await supabase
+          .from("routines")
+          .update({ starts_on, starts_on_set_at: starts_on ? new Date().toISOString() : null })
+          .eq("id", routine.id)
+          .select("id"),
+      ),
+    );
+
+  const schedule = recent.data ? scheduleOf(routine, recent.data, today) : null;
+  const now = schedule ? days.find((d) => schedule.dates.get(d.id) === today) : null;
+  const next = schedule ? days.find((d) => d.id === schedule.nextId) : null;
+  const weekday = routine.starts_on ? parseYmd(routine.starts_on).toLocaleDateString(undefined, { weekday: "long" }) : "";
+
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1.5 block text-sm font-semibold text-ink">
+        {days[0].name} starts on
+      </label>
+      <div className="flex items-center gap-2">
+        <input
+          id={id}
+          type="date"
+          className={`${inputClass} min-w-0 flex-1`}
+          value={value}
+          onChange={(e) => {
+            const v = e.target.value;
+            setValue(v);
+            // A year typed by hand passes through 0002 and 0020 on its way to 2026.
+            if (v >= "2000" && v !== routine.starts_on) save(v);
+          }}
+          onBlur={() => setValue(routine.starts_on && value < "2000" ? routine.starts_on : value)}
+        />
+        {routine.starts_on ? (
+          <Button size="sm" disabled={busy} onClick={() => save(null)}>
+            Clear
+          </Button>
+        ) : null}
+      </div>
+      <p className="mt-1.5 text-sm text-ink-2">
+        {now
+          ? `Today is ${now.name}. `
+          : schedule && next
+            ? `Next up is ${next.name}, ${shortDate(schedule.dates.get(next.id)!)}. `
+            : null}
+        {!routine.starts_on
+          ? "Without a date, the split carries on from your last workout."
+          : days.length === 7
+            ? `${days[0].name} comes around every ${weekday}.`
+            : `The split repeats every ${days.length === 1 ? "day" : `${days.length} days`}, so its weekdays shift. Make it 7 days with rest days to keep them fixed.`}
+      </p>
     </div>
   );
 }
