@@ -90,7 +90,7 @@ export async function runImport(grid: Grid, opts: ImportOptions): Promise<{ sess
     await insertAll("exercises", fresh);
 
     if (opts.makeActive) await supabase.from("routines").update({ is_active: false }).eq("is_active", true);
-    await insertAll("routines", [{ id: routineId, name: opts.routineName, is_active: opts.makeActive }]);
+    await insertAll("routines", [{ id: routineId, name: opts.routineName, is_active: opts.makeActive, schedule_from: ymd() }]);
 
     const dayIds = a.days.map(() => crypto.randomUUID());
     await insertAll(

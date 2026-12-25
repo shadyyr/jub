@@ -92,6 +92,8 @@ export type Routine = {
   id: string;
   name: string;
   is_active: boolean;
+  /** When the split was last put into use; missed days are only counted from here. */
+  schedule_from: string | null;
   routine_days: RoutineDay[];
 };
 
