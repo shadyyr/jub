@@ -5,6 +5,7 @@ import { ArrowLeft, ChevronRight, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
+import { HistorySheet } from "@/components/history-sheet";
 import { Button, ErrorNote, LinkButton, PageHeader, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
 import { UndoToast, type Toast } from "@/components/undo-toast";
 import { WeightChart, type ChartPoint } from "@/components/weight-chart";
@@ -27,11 +28,44 @@ function History() {
   return id ? <ExerciseHistory id={id} /> : <Overview />;
 }
 
+type Layout = "list" | "sheet";
+const LAYOUT_KEY = "jub-history-layout";
+
+function readLayout(): Layout {
+  try {
+    return localStorage.getItem(LAYOUT_KEY) === "sheet" ? "sheet" : "list";
+  } catch {
+    return "list";
+  }
+}
+
 function Overview() {
   const [view, setView] = useState<"weeks" | "exercises" | "food">("weeks");
+  // Remembered on this device, so History opens the way it was left.
+  const [layout, setLayout] = useState<Layout>(readLayout);
+  const chooseLayout = (l: Layout) => {
+    setLayout(l);
+    try {
+      localStorage.setItem(LAYOUT_KEY, l);
+    } catch {
+      /* storage blocked: the choice still holds for this visit */
+    }
+  };
   return (
     <>
-      <PageHeader title="History" />
+      <PageHeader title="History">
+        {view === "weeks" ? (
+          <Segmented
+            label="Show weeks as"
+            value={layout}
+            onChange={chooseLayout}
+            options={[
+              { value: "list", label: "List" },
+              { value: "sheet", label: "Sheet" },
+            ]}
+          />
+        ) : null}
+      </PageHeader>
       <div className="mb-5">
         <Segmented
           label="View history by"
@@ -44,8 +78,8 @@ function Overview() {
           ]}
         />
       </div>
-      <div key={view} className="anim-in">
-        {view === "weeks" ? <Weeks /> : view === "exercises" ? <ExerciseList /> : <FoodDays />}
+      <div key={view === "weeks" ? layout : view} className="anim-in">
+        {view === "weeks" ? layout === "sheet" ? <HistorySheet /> : <Weeks /> : view === "exercises" ? <ExerciseList /> : <FoodDays />}
       </div>
     </>
   );
