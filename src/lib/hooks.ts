@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
 import { useAuth } from "@/components/providers";
 import { ymd } from "./format";
 import { supabase, unwrap } from "./supabase";
-import type { Exercise, Food, FoodEntry, Profile, Routine, SavedMeal, WorkoutSession } from "./types";
+import type { Exercise, Food, FoodEntry, HistorySession, Profile, Routine, SavedMeal, WorkoutSession } from "./types";
 
 function onClock(check: () => void) {
   const timer = setInterval(check, 60_000);
@@ -95,6 +95,35 @@ export function useRecentSessions() {
           .order("started_at", { ascending: false })
           .limit(10),
       ) as WorkoutSession[],
+  });
+}
+
+export const HISTORY_LIMIT = 300;
+
+/** A day that was missed altogether: nothing logged and every exercise skipped. */
+export const isSkippedDay = (s: HistorySession) =>
+  s.set_logs.length === 0 && s.session_exercise_status.length > 0 && s.session_exercise_status.every((x) => x.status === "skipped");
+
+/** Logged workouts, newest first, and the date of the first one ever, which week 1 starts on. */
+export function useWorkoutHistory() {
+  return useQuery({
+    queryKey: ["history", "weeks"],
+    queryFn: async () => {
+      const first = unwrap(
+        await supabase.from("workout_sessions").select("session_date").order("session_date").limit(1),
+      ) as { session_date: string }[];
+      const sessions = unwrap(
+        await supabase
+          .from("workout_sessions")
+          .select(
+            "id,day_name,session_date,started_at,completed_at,routine_day_id,set_logs(exercise_id,set_number,weight,reps,exercises(name)),session_exercise_status(exercise_id,status,exercises(name))",
+          )
+          .order("session_date", { ascending: false })
+          .order("started_at", { ascending: false })
+          .limit(HISTORY_LIMIT),
+      ) as unknown as HistorySession[];
+      return { start: first[0]?.session_date ?? null, sessions };
+    },
   });
 }
 

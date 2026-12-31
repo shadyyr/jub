@@ -130,6 +130,12 @@ export type LastSet = {
 
 export type ExerciseStatus = "skipped" | "injury";
 
+/** A workout with everything logged in it, as History shows it. */
+export type HistorySession = WorkoutSession & {
+  set_logs: { exercise_id: string; set_number: number; weight: number; reps: number; exercises: { name: string } }[];
+  session_exercise_status: { exercise_id: string; status: ExerciseStatus; exercises: { name: string } }[];
+};
+
 /** One ingredient of a saved meal. Macros are per serving; `servings` is how much goes into the whole batch. */
 export type MealItem = Macros & {
   name: string;

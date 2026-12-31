@@ -8,10 +8,11 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { Button, ErrorNote, LinkButton, PageHeader, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
 import { UndoToast, type Toast } from "@/components/undo-toast";
 import { WeightChart, type ChartPoint } from "@/components/weight-chart";
-import { addDays, dateRange, dayLabel, num, parseYmd, shortDate, ymd } from "@/lib/format";
-import { useExercises, useProfile } from "@/lib/hooks";
+import { addDays, dateRange, dayLabel, num, shortDate, weekNumber, ymd } from "@/lib/format";
+import { HISTORY_LIMIT, isSkippedDay, useExercises, useProfile, useWorkoutHistory } from "@/lib/hooks";
 import { sumNutrients, type Nutrients } from "@/lib/nutrients";
 import { supabase, unwrap } from "@/lib/supabase";
+import type { HistorySession } from "@/lib/types";
 
 export default function HistoryPage() {
   return (
@@ -50,18 +51,7 @@ function Overview() {
   );
 }
 
-type WeekSession = {
-  id: string;
-  day_name: string;
-  session_date: string;
-  started_at: string;
-  completed_at: string | null;
-  routine_day_id: string | null;
-  set_logs: { exercise_id: string; set_number: number; weight: number; reps: number; exercises: { name: string } }[];
-  session_exercise_status: { exercise_id: string; status: "skipped" | "injury"; exercises: { name: string } }[];
-};
-
-const sessionRow = (s: WeekSession) => ({
+const sessionRow = (s: HistorySession) => ({
   id: s.id,
   routine_day_id: s.routine_day_id,
   day_name: s.day_name,
@@ -69,14 +59,11 @@ const sessionRow = (s: WeekSession) => ({
   started_at: s.started_at,
   completed_at: s.completed_at,
 });
-/** A day that was missed altogether: nothing logged and every exercise skipped. */
-const isSkippedDay = (s: WeekSession) =>
-  s.set_logs.length === 0 && s.session_exercise_status.length > 0 && s.session_exercise_status.every((x) => x.status === "skipped");
-const setRows = (s: WeekSession, exerciseId?: string) =>
+const setRows = (s: HistorySession, exerciseId?: string) =>
   s.set_logs
     .filter((x) => !exerciseId || x.exercise_id === exerciseId)
     .map((x) => ({ session_id: s.id, exercise_id: x.exercise_id, set_number: x.set_number, weight: x.weight, reps: x.reps }));
-const statusRows = (s: WeekSession, exerciseId?: string) =>
+const statusRows = (s: HistorySession, exerciseId?: string) =>
   s.session_exercise_status
     .filter((x) => !exerciseId || x.exercise_id === exerciseId)
     .map((x) => ({ session_id: s.id, exercise_id: x.exercise_id, status: x.status }));
@@ -91,29 +78,10 @@ async function must(q: PromiseLike<{ error: { message: string } | null }>) {
  * first workout ever logged; each week after is the next seven days, with no end.
  */
 function Weeks() {
-  const q = useQuery({
-    queryKey: ["history", "weeks"],
-    queryFn: async () => {
-      const first = unwrap(
-        await supabase.from("workout_sessions").select("session_date").order("session_date").limit(1),
-      ) as { session_date: string }[];
-      const sessions = unwrap(
-        await supabase
-          .from("workout_sessions")
-          .select(
-            "id,day_name,session_date,started_at,completed_at,routine_day_id,set_logs(exercise_id,set_number,weight,reps,exercises(name)),session_exercise_status(exercise_id,status,exercises(name))",
-          )
-          .order("session_date", { ascending: false })
-          .order("started_at", { ascending: false })
-          .limit(300),
-      ) as unknown as WeekSession[];
-      return { start: first[0]?.session_date ?? null, sessions };
-    },
-  });
-
+  const q = useWorkoutHistory();
   const qc = useQueryClient();
   const [toast, setToast] = useState<Toast | null>(null);
-  const [confirming, setConfirming] = useState<WeekSession | null>(null);
+  const [confirming, setConfirming] = useState<HistorySession | null>(null);
   const refresh = () =>
     Promise.all([
       qc.invalidateQueries({ queryKey: ["history"] }),
@@ -122,14 +90,14 @@ function Weeks() {
     ]);
 
   /** Puts a deleted day back exactly as it was. */
-  const restoreDay = async (s: WeekSession) => {
+  const restoreDay = async (s: HistorySession) => {
     await must(supabase.from("workout_sessions").insert(sessionRow(s)));
     if (s.set_logs.length) await must(supabase.from("set_logs").insert(setRows(s)));
     if (s.session_exercise_status.length) await must(supabase.from("session_exercise_status").insert(statusRows(s)));
   };
 
   const removeExercise = useMutation({
-    mutationFn: async ({ session, exerciseId, name }: { session: WeekSession; exerciseId: string; name: string }) => {
+    mutationFn: async ({ session, exerciseId, name }: { session: HistorySession; exerciseId: string; name: string }) => {
       const others = new Set(
         [...session.set_logs, ...session.session_exercise_status].map((x) => x.exercise_id).filter((id) => id !== exerciseId),
       );
@@ -163,7 +131,7 @@ function Weeks() {
   });
 
   const removeDay = useMutation({
-    mutationFn: async (session: WeekSession) => {
+    mutationFn: async (session: HistorySession) => {
       await must(supabase.from("workout_sessions").delete().eq("id", session.id));
       await refresh();
       setConfirming(null);
@@ -212,11 +180,9 @@ function Weeks() {
     );
   }
 
-  const t0 = parseYmd(start).getTime();
-  const weekOf = (date: string) => Math.floor(Math.round((parseYmd(date).getTime() - t0) / 86_400_000) / 7) + 1;
-  const weeks = new Map<number, WeekSession[]>();
+  const weeks = new Map<number, HistorySession[]>();
   for (const s of sessions) {
-    const w = weekOf(s.session_date);
+    const w = weekNumber(start, s.session_date);
     weeks.set(w, [...(weeks.get(w) ?? []), s]);
   }
   const ordered = [...weeks.entries()].sort((a, b) => b[0] - a[0]);
@@ -261,8 +227,8 @@ function Weeks() {
           </details>
         );
       })}
-      {sessions.length === 300 ? (
-        <p className="text-sm text-ink-3">Showing your most recent 300 workouts.</p>
+      {sessions.length === HISTORY_LIMIT ? (
+        <p className="text-sm text-ink-3">Showing your most recent {HISTORY_LIMIT} workouts.</p>
       ) : null}
     </div>
   );
@@ -274,13 +240,13 @@ function SessionBlock({
   onRemoveExercise,
   onRemoveDay,
 }: {
-  session: WeekSession;
+  session: HistorySession;
   busy: boolean;
   onRemoveExercise: (exerciseId: string, name: string) => void;
   onRemoveDay: () => void;
 }) {
   // One line per exercise: its sets, or the skipped / injury flag if that is all there is.
-  const lines = new Map<string, { name: string; sets: WeekSession["set_logs"]; status: "skipped" | "injury" | null }>();
+  const lines = new Map<string, { name: string; sets: HistorySession["set_logs"]; status: "skipped" | "injury" | null }>();
   for (const set of session.set_logs) {
     const line = lines.get(set.exercise_id) ?? { name: set.exercises.name, sets: [], status: null };
     line.sets.push(set);
@@ -358,7 +324,7 @@ function ConfirmDeleteDay({
   onCancel,
   onConfirm,
 }: {
-  session: WeekSession | null;
+  session: HistorySession | null;
   busy: boolean;
   error: unknown;
   onCancel: () => void;

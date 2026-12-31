@@ -50,3 +50,8 @@ export function dateRange(from: string, to: string): string {
     ? `${month(a)} ${a.getDate()} – ${b.getDate()}`
     : `${month(a)} ${a.getDate()} – ${month(b)} ${b.getDate()}`;
 }
+
+/** Which week a date falls in, where week 1 is the seven days from `start`. */
+export function weekNumber(start: string, date: string): number {
+  return Math.floor(Math.round((parseYmd(date).getTime() - parseYmd(start).getTime()) / 86_400_000) / 7) + 1;
+}
