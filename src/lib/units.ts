@@ -95,7 +95,7 @@ export const typeAmount = (a: Amount, typed: string): Amount => ({ unit: a.unit,
 export function amountServings(a: Amount, measure: Measure | null): number {
   if ("servings" in a) return a.servings;
   const n = typedNumber(a.typed);
-  return Number.isFinite(n) && n > 0 ? toServings(n, a.typedIn, measure) : 0;
+  return Number.isFinite(n) && n > 0 ? exact(toServings(n, a.typedIn, measure)) : 0;
 }
 
 /** What the box shows. */
