@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { User } from "@supabase/supabase-js";
 import { createContext, useContext, useEffect, useState } from "react";
 import { isConfigured, supabase } from "@/lib/supabase";
+import { startUnsaved } from "@/lib/unsaved";
 
 type Auth = { user: User | null; loading: boolean };
 const AuthContext = createContext<Auth>({ user: null, loading: true });
@@ -57,6 +58,10 @@ export function Providers({ children }: { children: React.ReactNode }) {
     });
     return () => sub.subscription.unsubscribe();
   }, [client]);
+
+  // Sets logged without signal are sent as soon as there is some, whatever screen is open.
+  const userId = auth.user?.id;
+  useEffect(() => (userId ? startUnsaved(userId, client) : undefined), [userId, client]);
 
   // On phones, a tap that swaps the screen (picking a food, opening a form) can deliver a
   // second click to whatever button now sits under the finger. A real click always starts

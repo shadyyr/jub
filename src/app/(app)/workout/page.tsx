@@ -5,12 +5,27 @@ import { ArrowDown, ArrowUp, Check, Equal, Minus, Plus, SlidersHorizontal } from
 import { useEffect, useRef, useState } from "react";
 import { Button, ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows } from "@/components/ui";
 import { addDays, num, parseYmd, repRange, shortDate, ymd } from "@/lib/format";
-import { useRecentSessions, useRoutines, useToday } from "@/lib/hooks";
+import { useExercises, useRecentSessions, useRoutines, useToday } from "@/lib/hooks";
 import { recordOf, scheduleOf, wasTrained } from "@/lib/schedule";
 import { supabase, unwrap } from "@/lib/supabase";
+import {
+  applySets,
+  applyStatuses,
+  dropRefused,
+  hasUnsaved,
+  retryRefused,
+  saveSet,
+  saveStatus,
+  sendUnsaved,
+  startSession,
+  useUnsaved,
+  withUnsaved,
+  type StatusRow,
+} from "@/lib/unsaved";
 import type {
   ExerciseStatus,
   LastSet,
+  RecentSession,
   Routine,
   RoutineDay,
   RoutineDayExercise,
@@ -31,14 +46,16 @@ function Workout({ today }: { today: string }) {
   const [finished, setFinished] = useState<string | null>(null);
   // A day already trained that is being done again, by day id.
   const [again, setAgain] = useState<string | null>(null);
-  useMarkMissed(routines, recent, today);
+  const unsaved = useUnsaved();
+  useMarkMissed(routines, recent, today, unsaved.sessions.length > 0);
 
-  if (routines.isLoading || recent.isLoading) return <SkeletonRows rows={6} />;
-  if (routines.error || recent.error) {
-    return <ErrorNote error={routines.error ?? recent.error} retry={() => (routines.refetch(), recent.refetch())} />;
+  // Once there is something to show, a failed refresh in the background does not take it away.
+  if (!routines.data || !recent.data) {
+    return <NotLoaded queries={[routines, recent]} rows={6} />;
   }
 
-  const routine = routines.data?.find((r) => r.is_active) ?? routines.data?.[0];
+  const sessions = withUnsaved(recent.data, unsaved);
+  const routine = routines.data.find((r) => r.is_active) ?? routines.data[0];
   const days = routine?.routine_days ?? [];
   const training = days.filter((d) => !d.is_rest);
 
@@ -60,16 +77,25 @@ function Workout({ today }: { today: string }) {
     );
   }
 
-  const schedule = scheduleOf(routine, recent.data ?? [], today);
+  const schedule = scheduleOf(routine, sessions, today);
   const { open, currentId, nextId, dates } = schedule;
   const dayId = chosen ?? currentId;
   const day = days.find((d) => d.id === dayId) ?? training[0];
   const session = open && open.routine_day_id === day.id ? open : null;
-  const recordFor = (id: string) => recordOf(id, schedule, recent.data ?? [], today);
+  const recordFor = (id: string) => recordOf(id, schedule, sessions, today);
   const record = session ? null : recordFor(day.id);
   // A day already trained opens what was logged. A skipped one opens a new log, ready to make it up.
   const past = record && wasTrained(record) && again !== day.id ? record : null;
   const dayDate = record?.session_date ?? dates.get(day.id)!;
+  const note = session
+    ? null
+    : record
+      ? `${wasTrained(record) ? "Last logged" : "Skipped"} ${shortDate(dayDate)}.`
+      : dayDate < today
+        ? "Not done this time round."
+        : dayDate > today
+          ? `Planned for ${dayDate === addDays(today, 1) ? "tomorrow" : shortDate(dayDate)}.`
+          : null;
 
   return (
     <>
@@ -84,7 +110,8 @@ function Workout({ today }: { today: string }) {
         {days.map((d) => {
           const selected = d.id === day.id;
           // The date it was really done, if that was not the day the split had it down for.
-          const date = recordFor(d.id)?.session_date ?? dates.get(d.id)!;
+          const done = recordFor(d.id)?.session_date;
+          const date = done ?? dates.get(d.id)!;
           return (
             <button
               key={d.id}
@@ -99,7 +126,8 @@ function Workout({ today }: { today: string }) {
               className="group/tab flex shrink-0 flex-col items-center gap-1"
             >
               <span className={`num text-xs font-medium ${date === today ? "text-ink" : "text-ink-3"}`}>
-                {dateLabel(date, today)}
+                {/* A training day that never happened this time round has no date to show. */}
+                {!done && !d.is_rest && date < today ? "–" : dateLabel(date, today)}
               </span>
               <span
                 className={`relative flex h-10 items-center rounded-full px-4 text-base font-semibold transition-colors duration-150 ${
@@ -149,11 +177,8 @@ function Workout({ today }: { today: string }) {
                 Do it again
               </Button>
             </div>
-          ) : !session && dayDate < today ? (
-            <p className="mb-4 rounded-md bg-surface-2 px-3.5 py-3 text-sm text-ink-2">
-              {!record ? "Nothing logged" : wasTrained(record) ? "Last logged" : "Skipped"} {shortDate(dayDate)}. Anything you log here
-              counts for today.
-            </p>
+          ) : note ? (
+            <p className="mb-4 rounded-md bg-surface-2 px-3.5 py-3 text-sm text-ink-2">{note} Anything you log here counts for today.</p>
           ) : null}
           <DayWorkout
             key={past?.id ?? day.id}
@@ -176,11 +201,17 @@ function Workout({ today }: { today: string }) {
  * Records the training days that passed with nothing logged as skipped. The page does not wait
  * for it, and if it fails it is tried again on the next visit.
  */
-function useMarkMissed(routines: UseQueryResult<Routine[]>, recent: UseQueryResult<WorkoutSession[]>, today: string) {
+function useMarkMissed(
+  routines: UseQueryResult<Routine[]>,
+  recent: UseQueryResult<RecentSession[]>,
+  today: string,
+  unsent: boolean,
+) {
   const qc = useQueryClient();
   const asked = useRef(false);
   // Only act on what the server says now, never on a cached list that may miss a workout.
-  const settled = routines.isSuccess && recent.isSuccess && !routines.isFetching && !recent.isFetching;
+  // A workout still waiting to be sent would look like a missed day.
+  const settled = !unsent && routines.isSuccess && recent.isSuccess && !routines.isFetching && !recent.isFetching;
   useEffect(() => {
     const routine = routines.data?.find((r) => r.is_active);
     if (!settled || asked.current || !routine?.routine_days.length) return;
@@ -213,7 +244,26 @@ function dateLabel(date: string, today: string): string {
   return `${d.toLocaleDateString(undefined, { weekday: "short" })} ${d.getDate()}`;
 }
 
-type StatusRow = { exercise_id: string; status: ExerciseStatus };
+/** Stands in for a screen whose data has not arrived: loading, offline or failed, but never "empty". */
+function NotLoaded({ queries, rows }: { queries: UseQueryResult[]; rows: number }) {
+  const retry = () => queries.forEach((q) => q.refetch());
+  const error = queries.find((q) => q.error && q.data === undefined)?.error;
+  if (error) return <ErrorNote error={error} retry={retry} />;
+  if (queries.some((q) => q.data === undefined && q.fetchStatus === "paused")) {
+    return <p className="rounded-lg bg-surface p-5 text-ink-2">You&apos;re offline, so this can&apos;t load yet. It will as soon as you have signal.</p>;
+  }
+  return <SkeletonRows rows={rows} />;
+}
+
+/** One card per exercise: a day that lists one twice gets a single card with the sets of both. */
+function mergeRepeats(list: RoutineDayExercise[]): RoutineDayExercise[] {
+  const byExercise = new Map<string, RoutineDayExercise>();
+  for (const x of list) {
+    const first = byExercise.get(x.exercise_id);
+    byExercise.set(x.exercise_id, first ? { ...first, target_sets: Math.min(20, first.target_sets + x.target_sets) } : x);
+  }
+  return [...byExercise.values()];
+}
 
 function DayWorkout({
   day,
@@ -228,18 +278,24 @@ function DayWorkout({
   onFinished: () => void;
 }) {
   const qc = useQueryClient();
-  const [sessionId, setSessionId] = useState<string | null>(session?.id ?? null);
-  const creating = useRef<Promise<string> | null>(null);
-  const exerciseIds = day.routine_day_exercises.map((e) => e.exercise_id);
+  const box = useRef<HTMLDivElement>(null);
+  const unsaved = useUnsaved();
+  const library = useExercises().data;
+  const sessionId = session?.id ?? null;
+  const unsent = unsaved.changes.filter((c) => c.session_id === sessionId);
+  // A workout the database has not heard of has nothing there to load.
+  const onServer = !!sessionId && !unsaved.sessions.some((s) => s.id === sessionId);
+  const planned = mergeRepeats(day.routine_day_exercises);
+  const exerciseIds = planned.map((e) => e.exercise_id);
 
   const sets = useQuery({
     queryKey: ["sets", sessionId],
-    enabled: !!sessionId,
+    enabled: onServer,
     queryFn: async () => unwrap(await supabase.from("set_logs").select("*").eq("session_id", sessionId!)) as SetLog[],
   });
   const statuses = useQuery({
     queryKey: ["status", sessionId],
-    enabled: !!sessionId,
+    enabled: onServer,
     queryFn: async () =>
       unwrap(
         await supabase.from("session_exercise_status").select("exercise_id,status").eq("session_id", sessionId!),
@@ -253,116 +309,46 @@ function DayWorkout({
       unwrap(await supabase.rpc("last_sets", { p_exercise_ids: exerciseIds, p_exclude: sessionId })) as LastSet[],
   });
 
-  /** A finished workout is already in History, so a change to it has to show up there. */
-  const changed = () => {
-    if (!past) return;
-    qc.invalidateQueries({ queryKey: ["history"] });
-    qc.invalidateQueries({ queryKey: ["last"] });
-  };
+  // The workout started by the first change, until the page has been drawn with it.
+  const started = useRef<string | null>(null);
+  useEffect(() => {
+    started.current = null;
+  }, [sessionId]);
+  /** The workout is created the moment you log the first thing, not before. */
+  const ensureSession = () =>
+    sessionId ?? (started.current ??= startSession({ routine_day_id: day.id, day_name: day.name, session_date: ymd() }));
 
-  /** The session row is created the moment you log the first thing, not before. */
-  function ensureSession(): Promise<string> {
-    if (sessionId) return Promise.resolve(sessionId);
-    creating.current ??= (async () => {
-      // Only one session is ever open; close any that were left unfinished.
-      await supabase.from("workout_sessions").update({ completed_at: new Date().toISOString() }).is("completed_at", null);
-      const row = unwrap(
-        await supabase
-          .from("workout_sessions")
-          .insert({ routine_day_id: day.id, day_name: day.name, session_date: ymd() })
-          .select()
-          .single(),
-      ) as WorkoutSession;
-      qc.setQueryData(["sets", row.id], []);
-      qc.setQueryData(["status", row.id], []);
-      setSessionId(row.id);
-      qc.invalidateQueries({ queryKey: ["sessions-recent"] });
-      return row.id;
-    })().catch((e) => {
-      creating.current = null;
-      throw e;
-    });
-    return creating.current;
-  }
-
-  const saveSet = useMutation({
-    onSuccess: changed,
-    mutationFn: async (v: { exerciseId: string; n: number; weight: number; reps: number }) => {
-      const id = await ensureSession();
-      const row = unwrap(
-        await supabase
-          .from("set_logs")
-          .upsert(
-            { session_id: id, exercise_id: v.exerciseId, set_number: v.n, weight: v.weight, reps: v.reps },
-            { onConflict: "session_id,exercise_id,set_number" },
-          )
-          .select()
-          .single(),
-      ) as SetLog;
-      qc.setQueryData<SetLog[]>(["sets", id], (old = []) => [
-        ...old.filter((s) => !(s.exercise_id === row.exercise_id && s.set_number === row.set_number)),
-        row,
-      ]);
-    },
-  });
-
-  const clearSet = useMutation({
-    onSuccess: changed,
-    mutationFn: async (v: { exerciseId: string; n: number }) => {
-      if (!sessionId) return;
-      unwrap(
-        await supabase
-          .from("set_logs")
-          .delete()
-          .eq("session_id", sessionId)
-          .eq("exercise_id", v.exerciseId)
-          .eq("set_number", v.n)
-          .select("id"),
-      );
-      qc.setQueryData<SetLog[]>(["sets", sessionId], (old = []) =>
-        old.filter((s) => !(s.exercise_id === v.exerciseId && s.set_number === v.n)),
-      );
-    },
-  });
-
-  const setStatus = useMutation({
-    onSuccess: changed,
-    mutationFn: async (v: { exerciseId: string; status: ExerciseStatus | null }) => {
-      const id = await ensureSession();
-      if (v.status) {
-        unwrap(
-          await supabase
-            .from("session_exercise_status")
-            .upsert({ session_id: id, exercise_id: v.exerciseId, status: v.status })
-            .select("exercise_id"),
-        );
-      } else {
-        unwrap(
-          await supabase
-            .from("session_exercise_status")
-            .delete()
-            .eq("session_id", id)
-            .eq("exercise_id", v.exerciseId)
-            .select("exercise_id"),
-        );
-      }
-      qc.setQueryData<StatusRow[]>(["status", id], (old = []) => [
-        ...old.filter((s) => s.exercise_id !== v.exerciseId),
-        ...(v.status ? [{ exercise_id: v.exerciseId, status: v.status }] : []),
-      ]);
-    },
-  });
+  // Numbers are saved on leaving the box. Switching apps or locking the phone counts as leaving it.
+  useEffect(() => {
+    const leave = () => {
+      const at = document.activeElement;
+      if (document.visibilityState === "hidden" && at instanceof HTMLElement && box.current?.contains(at)) at.blur();
+    };
+    document.addEventListener("visibilitychange", leave);
+    return () => document.removeEventListener("visibilitychange", leave);
+  }, []);
 
   const finish = useMutation({
-    mutationFn: async () =>
-      unwrap(
+    // Says so at once when there is no signal, rather than waiting in silence.
+    networkMode: "always",
+    retry: 0,
+    mutationFn: async () => {
+      await sendUnsaved();
+      if (hasUnsaved(sessionId!)) {
+        throw new Error("Not finished yet: not everything has been saved. It's kept on this device, so nothing is lost.");
+      }
+      return unwrap(
         await supabase
           .from("workout_sessions")
           .update({ completed_at: new Date().toISOString() })
           .eq("id", sessionId!)
           .select("id"),
-      ),
+      );
+    },
     onSuccess: () => {
+      qc.setQueryData<RecentSession[]>(["sessions-recent"], (old) =>
+        old?.map((s) => (s.id === sessionId ? { ...s, completed_at: new Date().toISOString() } : s)),
+      );
       qc.invalidateQueries({ queryKey: ["sessions-recent"] });
       qc.invalidateQueries({ queryKey: ["last"] });
       qc.invalidateQueries({ queryKey: ["history"] });
@@ -370,10 +356,15 @@ function DayWorkout({
     },
   });
 
-  if (sessionId && (sets.isLoading || statuses.isLoading)) return <SkeletonRows rows={5} />;
+  if (onServer && (!sets.data || !statuses.data)) return <NotLoaded queries={[sets, statuses]} rows={5} />;
 
-  const logged = sets.data ?? [];
-  const error = sets.error ?? last.error ?? saveSet.error ?? clearSet.error ?? setStatus.error ?? finish.error;
+  const logged = applySets(sets.data ?? [], unsent);
+  const marked = applyStatuses(statuses.data ?? [], unsent);
+  // Exercises logged in this workout that have since left the day still belong to it.
+  const extra = [...new Set([...logged, ...marked].map((x) => x.exercise_id))]
+    .filter((id) => !exerciseIds.includes(id))
+    .map((id) => ({ id, name: library?.find((e) => e.id === id)?.name ?? "Exercise" }));
+  const error = last.error ?? finish.error;
 
   return (
     <>
@@ -383,18 +374,37 @@ function DayWorkout({
         </div>
       ) : null}
 
-      <div className="anim-in space-y-4">
-        {day.routine_day_exercises.map((rde) => (
+      <UnsavedNote />
+
+      <div ref={box} className="anim-in space-y-4">
+        {[
+          ...planned.map((rde) => ({ rde, planned: true })),
+          ...extra.map(({ id, name }) => ({
+            rde: {
+              id,
+              routine_day_id: day.id,
+              exercise_id: id,
+              position: 0,
+              target_sets: 1,
+              rep_min: 1,
+              rep_max: null,
+              to_failure: false,
+              exercises: { id, name },
+            },
+            planned: false,
+          })),
+        ].map(({ rde, planned }) => (
           <ExerciseCard
-            key={rde.id}
+            key={rde.exercise_id}
             rde={rde}
+            planned={planned}
             logs={logged.filter((s) => s.exercise_id === rde.exercise_id)}
             // Looking back, a workout done since then is not "last time".
             last={(last.data ?? []).filter((s) => s.exercise_id === rde.exercise_id && (!past || s.session_date < past))}
-            status={statuses.data?.find((s) => s.exercise_id === rde.exercise_id)?.status ?? null}
-            onSave={(n, weight, reps) => saveSet.mutate({ exerciseId: rde.exercise_id, n, weight, reps })}
-            onClear={(n) => clearSet.mutate({ exerciseId: rde.exercise_id, n })}
-            onStatus={(status) => setStatus.mutate({ exerciseId: rde.exercise_id, status })}
+            status={marked.find((s) => s.exercise_id === rde.exercise_id)?.status ?? null}
+            onSave={(n, weight, reps) => saveSet(ensureSession(), rde.exercise_id, n, { weight, reps })}
+            onClear={(n) => sessionId && saveSet(sessionId, rde.exercise_id, n, null)}
+            onStatus={(status) => saveStatus(ensureSession(), rde.exercise_id, status)}
           />
         ))}
       </div>
@@ -413,8 +423,43 @@ function DayWorkout({
   );
 }
 
+/** Says when something logged is only on this device, or when the database would not take it. */
+function UnsavedNote() {
+  const unsaved = useUnsaved();
+  const refused = [...unsaved.sessions, ...unsaved.changes].filter((x) => x.error);
+  const waiting = unsaved.changes.length - unsaved.changes.filter((c) => c.error).length;
+  return (
+    <>
+      {refused.length ? (
+        <div role="alert" className="mb-4 rounded-md bg-bad-soft px-3.5 py-3 text-sm text-bad">
+          <p>
+            {refused.length === 1 ? "One change" : `${refused.length} changes`} couldn&apos;t be saved. {refused[0].error}
+          </p>
+          <div className="mt-2 flex gap-4 font-medium">
+            <button type="button" className="underline underline-offset-2" onClick={retryRefused}>
+              Try again
+            </button>
+            <button type="button" className="underline underline-offset-2" onClick={dropRefused}>
+              Discard
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {unsaved.waiting && waiting > 0 ? (
+        <p role="status" className="anim-in mb-4 rounded-md bg-surface-2 px-3.5 py-3 text-sm text-ink-2">
+          <span className="font-semibold text-warn">
+            {waiting} {waiting === 1 ? "change" : "changes"} not saved yet.
+          </span>{" "}
+          Kept on this device, and sent as soon as you have signal.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 function ExerciseCard({
   rde,
+  planned,
   logs,
   last,
   status,
@@ -423,6 +468,8 @@ function ExerciseCard({
   onStatus,
 }: {
   rde: RoutineDayExercise;
+  /** False for an exercise that was logged but is no longer on this day. */
+  planned: boolean;
   logs: SetLog[];
   last: LastSet[];
   status: ExerciseStatus | null;
@@ -430,7 +477,9 @@ function ExerciseCard({
   onClear: (n: number) => void;
   onStatus: (s: ExerciseStatus | null) => void;
 }) {
-  const [rows, setRows] = useState(() => Math.max(rde.target_sets, ...logs.map((l) => l.set_number)));
+  // Sets added beyond the plan, and never fewer rows than there are sets logged.
+  const [added, setAdded] = useState(0);
+  const rows = Math.max(rde.target_sets + added, ...logs.map((l) => l.set_number));
   // Rows present from the start stay still; only ones added with the button animate in.
   const [initialRows] = useState(rows);
   const lastSorted = [...last].sort((a, b) => a.set_number - b.set_number);
@@ -442,7 +491,7 @@ function ExerciseCard({
         <div className="min-w-0">
           <h2 className="text-lg leading-snug font-bold">{rde.exercises.name}</h2>
           <p className="num text-sm text-ink-2">
-            {rde.target_sets} × {repRange(rde.rep_min, rde.rep_max, rde.to_failure)}
+            {planned ? `${rde.target_sets} × ${repRange(rde.rep_min, rde.rep_max, rde.to_failure)}` : "No longer on this day"}
             {from ? (
               <span className="text-ink-3">
                 {" "}
@@ -494,7 +543,7 @@ function ExerciseCard({
             })}
           </ol>
           <div className="flex gap-2 px-4 pt-1 pb-4">
-            <Button size="sm" onClick={() => setRows(rows + 1)} disabled={rows >= 20}>
+            <Button size="sm" onClick={() => setAdded(rows + 1 - rde.target_sets)} disabled={rows >= 20}>
               <Plus size={16} aria-hidden />
               Add set
             </Button>
@@ -505,7 +554,7 @@ function ExerciseCard({
                 onClick={() => {
                   // The last row goes, and anything logged in it with it.
                   if (logs.some((l) => l.set_number === rows)) onClear(rows);
-                  setRows(rows - 1);
+                  setAdded(rows - 1 - rde.target_sets);
                 }}
               >
                 <Minus size={16} aria-hidden />
@@ -541,20 +590,25 @@ function SetRow({
   onSave: (weight: number, reps: number) => void;
   onClear: () => void;
 }) {
-  const [weight, setWeight] = useState(log ? num(log.weight, 2) : "");
-  const [reps, setReps] = useState(log ? String(log.reps) : "");
+  // What is being typed, until it is saved. Otherwise the boxes show what is logged, so a set
+  // deleted in History or changed elsewhere does not linger here.
+  const [draft, setDraft] = useState<{ weight: string; reps: string } | null>(null);
+  const weight = draft?.weight ?? (log ? num(Number(log.weight), 2) : "");
+  const reps = draft?.reps ?? (log ? String(log.reps) : "");
 
-  function commit(w: string, r: string) {
-    const wt = w.trim();
-    const rt = r.trim();
+  function commit() {
+    if (!draft) return;
+    const wt = draft.weight.trim();
+    const rt = draft.reps.trim();
     if (wt === "" && rt === "") {
       if (log) onClear();
-      return;
+      return setDraft(null);
     }
     const wn = Number(wt);
     const rn = Number(rt);
     if (wt === "" || rt === "" || !Number.isFinite(wn) || !Number.isInteger(rn) || wn < 0 || rn < 0) return;
     if (!log || Number(log.weight) !== wn || log.reps !== rn) onSave(wn, rn);
+    setDraft(null);
   }
 
   // Compare with the same set last time: more weight wins, then more reps.
@@ -577,8 +631,9 @@ function SetRow({
         aria-label={`${name}, set ${n}, weight in pounds${ghost ? `, last time ${num(Number(ghost.weight), 2)}` : ""}`}
         placeholder={ghost ? num(Number(ghost.weight), 2) : "—"}
         value={weight}
-        onChange={(e) => setWeight(e.target.value.replace(/[^\d.]/g, ""))}
-        onBlur={() => commit(weight, reps)}
+        onChange={(e) => setDraft({ weight: e.target.value.replace(/[^\d.]/g, ""), reps })}
+        onKeyDown={(e) => e.key === "Enter" && commit()}
+        onBlur={commit}
       />
       <span className="relative">
         <input
@@ -588,8 +643,9 @@ function SetRow({
           aria-label={`${name}, set ${n}, reps${ghost ? `, last time ${ghost.reps}` : ""}`}
           placeholder={ghost ? String(ghost.reps) : "—"}
           value={reps}
-          onChange={(e) => setReps(e.target.value.replace(/\D/g, ""))}
-          onBlur={() => commit(weight, reps)}
+          onChange={(e) => setDraft({ weight, reps: e.target.value.replace(/\D/g, "") })}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+          onBlur={commit}
         />
         <span className="pointer-events-none absolute top-1/2 right-3 flex -translate-y-1/2">
           {delta === "up" ? (
