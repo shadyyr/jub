@@ -5,6 +5,22 @@ import { num } from "@/lib/format";
 import { NUTRIENTS, type NutrientKey, type Nutrients } from "@/lib/nutrients";
 
 /**
+ * "3 g", "3* g" when some foods don't list it so there may be more, or "not listed" when none do.
+ * With a goal it reads "3* / 28 g". Nothing eaten is a real zero.
+ */
+export function NutrientAmount({ value, missing = 0, goal, unit }: { value?: number; missing?: number; goal?: number; unit: string }) {
+  if (value == null && (missing > 0 || goal == null)) return <>not listed</>;
+  return (
+    <>
+      {num(value ?? 0)}
+      {missing > 0 ? <span aria-hidden>*</span> : null}
+      {goal != null ? `/${goal}` : ""} {unit}
+      {missing > 0 ? <span className="sr-only"> or more</span> : null}
+    </>
+  );
+}
+
+/**
  * The nutrients after protein, carbs and fat, folded away by default so the big three
  * stay the headline. Laid out like a nutrition label, with % of daily value where one exists.
  */
@@ -43,7 +59,8 @@ export function MoreNutrients({
               const over = g.kind === "max" && (values[d.key] ?? 0) > g.amount;
               return (
                 <span key={d.key} className={over ? "text-bad" : ""}>
-                  {d.label.replace(/^Added sugars$/, "Added sugar")} {num(values[d.key] ?? 0)}/{g.amount} {d.unit}
+                  {d.label.replace(/^Added sugars$/, "Added sugar")}{" "}
+                  <NutrientAmount value={values[d.key]} missing={missing?.[d.key]} goal={g.amount} unit={d.unit} />
                 </span>
               );
             })}
@@ -52,7 +69,8 @@ export function MoreNutrients({
           <span className="num flex basis-full gap-4 pl-[22px] text-xs font-normal whitespace-nowrap text-ink-3">
             {NUTRIENTS.filter((d) => pinned.includes(d.key)).map((d) => (
               <span key={d.key}>
-                {d.label.replace(/^Added sugars$/, "Added sugar")} {values[d.key] == null ? "not listed" : `${num(values[d.key]!)} ${d.unit}`}
+                {d.label.replace(/^Added sugars$/, "Added sugar")}{" "}
+                <NutrientAmount value={values[d.key]} missing={missing?.[d.key]} unit={d.unit} />
               </span>
             ))}
           </span>
@@ -79,8 +97,10 @@ export function MoreNutrients({
                       {goal ? <span className="text-xs text-ink-3"> · {goal.kind === "min" ? "goal" : "limit"}</span> : null}
                     </dt>
                     <dd className="num flex items-baseline gap-3 text-right">
-                      {v == null && !goal ? (
-                        <span className="text-ink-3">Not listed</span>
+                      {v == null && (!goal || gap) ? (
+                        <span className="text-ink-3">
+                          Not listed{goal ? <span className="text-ink-2"> / {goal.amount} {d.unit}</span> : null}
+                        </span>
                       ) : (
                         <>
                           <span className={`font-semibold ${over ? "text-bad" : ""}`}>

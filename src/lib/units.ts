@@ -2,6 +2,8 @@
 // grams or millilitres; every other unit converts from that. Weight and volume never
 // convert into each other, because that would need each food's density.
 
+import { typedNumber } from "./format";
+
 export type BaseUnit = "g" | "ml";
 
 /** How much one serving is, in its base unit. */
@@ -60,14 +62,52 @@ export function fromServings(servings: number, unit: UnitId, measure: Measure | 
 export function amountText(amount: number, unit: Exclude<UnitId, "serving">): string {
   const singular: Partial<Record<UnitId, string>> = { cup: "cup", l: "liter" };
   const word = amount === 1 && singular[unit] ? singular[unit]! : byId.get(unit)!.label;
-  return `${roundAmount(amount)} ${word}`;
+  // As it was entered: 120.5 g stays 120.5 g.
+  return `${plain(amount, 4)} ${word}`;
 }
 
-/** Tidy rounding for an amount shown in an input. */
-export function roundAmount(n: number): string {
+/** Rounded to a number of decimals, or to three digits where that would leave too little: 0.00441. */
+function plain(n: number, places: number): string {
   if (!Number.isFinite(n)) return "";
-  const places = n >= 100 ? 0 : n >= 10 ? 1 : 2;
-  return String(Math.round(n * 10 ** places) / 10 ** places);
+  const size = Math.abs(n);
+  const small = size > 0 && size < 1 ? Math.min(12, 2 - Math.floor(Math.log10(size))) : 0;
+  // toFixed rather than String, which writes very small numbers as "1e-7".
+  const text = n.toFixed(Math.max(places, small));
+  return text.includes(".") ? text.replace(/\.?0+$/, "") : text;
+}
+
+/** Tidy rounding for an amount shown in an input. For show only: what is saved is never rounded like this. */
+export const roundAmount = (n: number): string => plain(n, n >= 100 ? 0 : n >= 10 ? 1 : 2);
+
+/** Drops the noise of computer arithmetic (0.30000000000000004) and nothing a person could notice. */
+export const exact = (n: number) => Number(n.toPrecision(12));
+
+/**
+ * An amount box and its unit. It holds what the user typed, in the unit they typed it in, or the
+ * exact servings it started from. Any other unit is worked out from that for show, so switching
+ * units, there and back included, never changes how much it is.
+ */
+export type Amount = { unit: UnitId } & ({ typed: string; typedIn: UnitId } | { servings: number });
+
+export const typeAmount = (a: Amount, typed: string): Amount => ({ unit: a.unit, typed, typedIn: a.unit });
+
+/** Servings, exactly. 0 when the box is blank or not an amount. */
+export function amountServings(a: Amount, measure: Measure | null): number {
+  if ("servings" in a) return a.servings;
+  const n = typedNumber(a.typed);
+  return Number.isFinite(n) && n > 0 ? exact(toServings(n, a.typedIn, measure)) : 0;
+}
+
+/** What the box shows. */
+export function amountShown(a: Amount, measure: Measure | null): string {
+  if ("typed" in a && a.typedIn === a.unit) return a.typed;
+  return roundAmount(fromServings(amountServings(a, measure), a.unit, measure));
+}
+
+/** The same amount in another unit. With nothing usable typed, only the unit changes. */
+export function switchUnit(a: Amount, unit: UnitId, measure: Measure | null): Amount {
+  if ("typed" in a && !(amountServings(a, measure) > 0)) return { unit, typed: a.typed, typedIn: unit };
+  return { ...a, unit };
 }
 
 // Reading a measure out of label text such as "1 cup (240 ml)", "2 tbsp", "8 fl oz" or "30 g".
