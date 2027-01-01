@@ -109,6 +109,12 @@ export type WorkoutSession = {
   completed_at: string | null;
 };
 
+/** A recent workout with just enough to tell whether anything was done in it. */
+export type RecentSession = WorkoutSession & {
+  set_logs: { id: string }[];
+  session_exercise_status: { status: ExerciseStatus }[];
+};
+
 export type SetLog = {
   id: string;
   session_id: string;

@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows } from "@/components/ui";
 import { addDays, num, parseYmd, repRange, shortDate, ymd } from "@/lib/format";
 import { useRecentSessions, useRoutines, useToday } from "@/lib/hooks";
-import { scheduleOf } from "@/lib/schedule";
+import { recordOf, scheduleOf, wasTrained } from "@/lib/schedule";
 import { supabase, unwrap } from "@/lib/supabase";
 import type {
   ExerciseStatus,
@@ -29,6 +29,8 @@ function Workout({ today }: { today: string }) {
   const recent = useRecentSessions();
   const [chosen, setChosen] = useState<string | null>(null);
   const [finished, setFinished] = useState<string | null>(null);
+  // A day already trained that is being done again, by day id.
+  const [again, setAgain] = useState<string | null>(null);
   useMarkMissed(routines, recent, today);
 
   if (routines.isLoading || recent.isLoading) return <SkeletonRows rows={6} />;
@@ -58,10 +60,16 @@ function Workout({ today }: { today: string }) {
     );
   }
 
-  const { open, currentId, nextId, dates } = scheduleOf(routine, recent.data ?? [], today);
+  const schedule = scheduleOf(routine, recent.data ?? [], today);
+  const { open, currentId, nextId, dates } = schedule;
   const dayId = chosen ?? currentId;
   const day = days.find((d) => d.id === dayId) ?? training[0];
   const session = open && open.routine_day_id === day.id ? open : null;
+  const recordFor = (id: string) => recordOf(id, schedule, recent.data ?? [], today);
+  const record = session ? null : recordFor(day.id);
+  // A day already trained opens what was logged. A skipped one opens a new log, ready to make it up.
+  const past = record && wasTrained(record) && again !== day.id ? record : null;
+  const dayDate = record?.session_date ?? dates.get(day.id)!;
 
   return (
     <>
@@ -75,7 +83,8 @@ function Workout({ today }: { today: string }) {
       <div ref={showSelectedTab} role="tablist" aria-label={`${routine.name} days`} className="-mx-4 mb-5 flex gap-1.5 overflow-x-auto px-4 pt-1 [scrollbar-width:none] md:mx-0 md:px-0 [&::-webkit-scrollbar]:hidden">
         {days.map((d) => {
           const selected = d.id === day.id;
-          const date = dates.get(d.id)!;
+          // The date it was really done, if that was not the day the split had it down for.
+          const date = recordFor(d.id)?.session_date ?? dates.get(d.id)!;
           return (
             <button
               key={d.id}
@@ -85,6 +94,7 @@ function Workout({ today }: { today: string }) {
               onClick={() => {
                 setChosen(d.id);
                 setFinished(null);
+                setAgain(null);
               }}
               className="group/tab flex shrink-0 flex-col items-center gap-1"
             >
@@ -128,15 +138,35 @@ function Workout({ today }: { today: string }) {
           </LinkButton>
         </div>
       ) : (
-        <DayWorkout
-          key={day.id}
-          day={day}
-          session={session}
-          onFinished={() => {
-            setChosen(null);
-            setFinished(day.name);
-          }}
-        />
+        <>
+          {past ? (
+            <div className="mb-4 flex items-center justify-between gap-3 rounded-md bg-surface-2 py-2 pr-2 pl-3.5 text-sm">
+              <p>
+                <span className="font-semibold">Logged {dayDate === today ? "today" : shortDate(dayDate)}.</span>{" "}
+                <span className="text-ink-2">Changes save to that workout.</span>
+              </p>
+              <Button size="sm" className="shrink-0 bg-surface" onClick={() => setAgain(day.id)}>
+                Do it again
+              </Button>
+            </div>
+          ) : !session && dayDate < today ? (
+            <p className="mb-4 rounded-md bg-surface-2 px-3.5 py-3 text-sm text-ink-2">
+              {!record ? "Nothing logged" : wasTrained(record) ? "Last logged" : "Skipped"} {shortDate(dayDate)}. Anything you log here
+              counts for today.
+            </p>
+          ) : null}
+          <DayWorkout
+            key={past?.id ?? day.id}
+            day={day}
+            session={past ?? session}
+            past={past?.session_date ?? null}
+            onFinished={() => {
+              setChosen(null);
+              setAgain(null);
+              setFinished(day.name);
+            }}
+          />
+        </>
       )}
     </>
   );
@@ -188,10 +218,13 @@ type StatusRow = { exercise_id: string; status: ExerciseStatus };
 function DayWorkout({
   day,
   session,
+  past,
   onFinished,
 }: {
   day: RoutineDay;
   session: WorkoutSession | null;
+  /** The date of a workout that is already over, when that is what is being looked at. */
+  past: string | null;
   onFinished: () => void;
 }) {
   const qc = useQueryClient();
@@ -220,6 +253,13 @@ function DayWorkout({
       unwrap(await supabase.rpc("last_sets", { p_exercise_ids: exerciseIds, p_exclude: sessionId })) as LastSet[],
   });
 
+  /** A finished workout is already in History, so a change to it has to show up there. */
+  const changed = () => {
+    if (!past) return;
+    qc.invalidateQueries({ queryKey: ["history"] });
+    qc.invalidateQueries({ queryKey: ["last"] });
+  };
+
   /** The session row is created the moment you log the first thing, not before. */
   function ensureSession(): Promise<string> {
     if (sessionId) return Promise.resolve(sessionId);
@@ -246,6 +286,7 @@ function DayWorkout({
   }
 
   const saveSet = useMutation({
+    onSuccess: changed,
     mutationFn: async (v: { exerciseId: string; n: number; weight: number; reps: number }) => {
       const id = await ensureSession();
       const row = unwrap(
@@ -266,6 +307,7 @@ function DayWorkout({
   });
 
   const clearSet = useMutation({
+    onSuccess: changed,
     mutationFn: async (v: { exerciseId: string; n: number }) => {
       if (!sessionId) return;
       unwrap(
@@ -284,6 +326,7 @@ function DayWorkout({
   });
 
   const setStatus = useMutation({
+    onSuccess: changed,
     mutationFn: async (v: { exerciseId: string; status: ExerciseStatus | null }) => {
       const id = await ensureSession();
       if (v.status) {
@@ -346,7 +389,8 @@ function DayWorkout({
             key={rde.id}
             rde={rde}
             logs={logged.filter((s) => s.exercise_id === rde.exercise_id)}
-            last={(last.data ?? []).filter((s) => s.exercise_id === rde.exercise_id)}
+            // Looking back, a workout done since then is not "last time".
+            last={(last.data ?? []).filter((s) => s.exercise_id === rde.exercise_id && (!past || s.session_date < past))}
             status={statuses.data?.find((s) => s.exercise_id === rde.exercise_id)?.status ?? null}
             onSave={(n, weight, reps) => saveSet.mutate({ exerciseId: rde.exercise_id, n, weight, reps })}
             onClear={(n) => clearSet.mutate({ exerciseId: rde.exercise_id, n })}
@@ -359,9 +403,11 @@ function DayWorkout({
         <p className="num text-sm text-ink-2">
           {logged.length} {logged.length === 1 ? "set" : "sets"} logged
         </p>
-        <Button variant="primary" disabled={!sessionId || finish.isPending} onClick={() => finish.mutate()}>
-          {finish.isPending ? "Saving…" : `Finish ${day.name}`}
-        </Button>
+        {past ? null : (
+          <Button variant="primary" disabled={!sessionId || finish.isPending} onClick={() => finish.mutate()}>
+            {finish.isPending ? "Saving…" : `Finish ${day.name}`}
+          </Button>
+        )}
       </div>
     </>
   );

@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
 import { useAuth } from "@/components/providers";
 import { ymd } from "./format";
 import { supabase, unwrap } from "./supabase";
-import type { Exercise, Food, FoodEntry, HistorySession, Profile, Routine, SavedMeal, WorkoutSession } from "./types";
+import type { Exercise, Food, FoodEntry, HistorySession, Profile, RecentSession, Routine, SavedMeal } from "./types";
 
 function onClock(check: () => void) {
   const timer = setInterval(check, 60_000);
@@ -90,11 +90,11 @@ export function useRecentSessions() {
       unwrap(
         await supabase
           .from("workout_sessions")
-          .select("*")
+          .select("*,set_logs(id),session_exercise_status(status)")
           .order("session_date", { ascending: false })
           .order("started_at", { ascending: false })
-          .limit(10),
-      ) as WorkoutSession[],
+          .limit(20),
+      ) as unknown as RecentSession[],
   });
 }
 

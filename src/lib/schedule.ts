@@ -1,5 +1,5 @@
 import { addDays, parseYmd, ymd } from "./format";
-import type { Routine, RoutineDay, WorkoutSession } from "./types";
+import type { RecentSession, Routine, RoutineDay, WorkoutSession } from "./types";
 
 /** A workout left open keeps going past midnight for this long, then counts as over. */
 const OPEN_FOR_MS = 6 * 60 * 60 * 1000;
@@ -18,6 +18,8 @@ export type Schedule = {
    * Days already behind us keep the date they had; the next day to train has the date it comes up.
    */
   dates: Map<string, string>;
+  /** The date that pass through the split began. */
+  passFrom: string;
   /** Training days that passed with nothing logged, oldest first. */
   missed: { day_id: string; date: string }[];
 };
@@ -106,6 +108,22 @@ export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: st
     currentId: days[wrap(shown)].id,
     nextId: next.id,
     dates,
+    passFrom: addDays(date, passStart - slot),
     missed,
   };
+}
+
+/** Whether a workout has anything in it besides exercises marked skipped. */
+export const wasTrained = (s: RecentSession) =>
+  s.set_logs.length > 0 || s.session_exercise_status.some((x) => x.status !== "skipped");
+
+/**
+ * The workout already recorded for a day of the split in the pass being shown, trained or skipped.
+ * The day coming up next has none: opening it starts a new workout.
+ */
+export function recordOf(dayId: string, schedule: Schedule, recent: RecentSession[], today: string): RecentSession | null {
+  const date = schedule.dates.get(dayId)!;
+  if (date > today || dayId === schedule.nextId) return null;
+  const from = date === today ? today : schedule.passFrom;
+  return recent.find((s) => s.routine_day_id === dayId && s.session_date >= from && s.session_date <= today) ?? null;
 }
