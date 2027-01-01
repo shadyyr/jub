@@ -57,39 +57,6 @@ jub tracks what you eat and what you lift. The food side works like a classic ca
 
 Screens run in the browser and talk to Supabase directly. Row level security in the database makes sure each person can only reach their own rows. The server has one job of its own, `/api/food`, which looks foods up in Open Food Facts and caches the answers. Screenshots are read on your device and never uploaded.
 
-## Run it locally
-
-You need [Node.js](https://nodejs.org) 20.9 or newer and a free [Supabase](https://supabase.com) project.
-
-1. Install the packages:
-
-   ```bash
-   npm install
-   ```
-
-2. Set up the database by running the files in `supabase/migrations/` in order, in the Supabase SQL editor.
-
-3. Copy `.env.example` to `.env.local` and fill in the two values from your Supabase project's API settings:
-
-   ```bash
-   NEXT_PUBLIC_SUPABASE_URL=
-   NEXT_PUBLIC_SUPABASE_ANON_KEY=
-   ```
-
-4. Start it, then open [localhost:3000](http://localhost:3000):
-
-   ```bash
-   npm run dev
-   ```
-
-Before committing, check types, lint and the build:
-
-```bash
-npx tsc --noEmit -p .
-npx eslint src
-npx next build
-```
-
 ## Where things are
 
 ```
