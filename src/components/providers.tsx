@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { User } from "@supabase/supabase-js";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { isConfigured, supabase } from "@/lib/supabase";
+import { startImports } from "@/lib/import-job";
 import { startUnsaved } from "@/lib/unsaved";
 
 type Auth = { user: User | null; loading: boolean };
@@ -66,6 +67,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
   // Sets logged without signal are sent as soon as there is some, whatever screen is open.
   const userId = auth.user?.id;
   useEffect(() => (userId ? startUnsaved(userId, client) : undefined), [userId, client]);
+  // The same goes for clearing up after an import that was cut off.
+  useEffect(() => (userId ? startImports(userId, client) : undefined), [userId, client]);
 
   // On phones, a tap that swaps the screen (picking a food, opening a form) can deliver a
   // second click to whatever button now sits under the finger. A real click always starts
