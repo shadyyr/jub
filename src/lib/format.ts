@@ -34,6 +34,17 @@ export function monthDay(s: string): string {
   return parseYmd(s).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+/** What a number box accepts while typing. Some keypads only offer a decimal comma. */
+export const numberChars = (s: string) => s.replace(/[^\d.,]/g, "");
+
+/** Reads a typed number: "1.5" and "1,5" are one and a half, "1,000" is a thousand. NaN if it is not a number. */
+export function typedNumber(s: string): number {
+  const t = s.trim();
+  if (t === "") return NaN;
+  if (/^[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/.test(t)) return Number(t.replace(/,/g, ""));
+  return Number(t.replace(",", "."));
+}
+
 /** 135 -> "135", 27.5 -> "27.5" */
 export function num(n: number, digits = 1): string {
   const f = Math.pow(10, digits);

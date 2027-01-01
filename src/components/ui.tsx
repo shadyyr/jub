@@ -1,5 +1,6 @@
 "use client";
 
+import type { UseQueryResult } from "@tanstack/react-query";
 import Link from "next/link";
 import { useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 
@@ -162,4 +163,15 @@ export function SkeletonRows({ rows = 4 }: { rows?: number }) {
       ))}
     </div>
   );
+}
+
+/** Stands in for a screen whose data has not arrived: loading, offline or failed, but never "empty". */
+export function NotLoaded({ queries, rows = 4 }: { queries: UseQueryResult[]; rows?: number }) {
+  const retry = () => queries.forEach((q) => q.refetch());
+  const error = queries.find((q) => q.error && q.data === undefined)?.error;
+  if (error) return <ErrorNote error={error} retry={retry} />;
+  if (queries.some((q) => q.data === undefined && q.fetchStatus === "paused")) {
+    return <p className="rounded-lg bg-surface p-5 text-ink-2">You&apos;re offline, so this can&apos;t load yet. It will as soon as you have signal.</p>;
+  }
+  return <SkeletonRows rows={rows} />;
 }

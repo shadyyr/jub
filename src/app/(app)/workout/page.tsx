@@ -3,8 +3,8 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Check, Equal, Minus, Plus, SlidersHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Button, ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows } from "@/components/ui";
-import { addDays, monthDay, num, parseYmd, repRange, shortDate, ymd } from "@/lib/format";
+import { Button, ErrorNote, LinkButton, NotLoaded, PageHeader, Panel } from "@/components/ui";
+import { addDays, monthDay, num, numberChars, parseYmd, repRange, shortDate, typedNumber, ymd } from "@/lib/format";
 import { useExercises, useRecentSessions, useRoutines, useToday } from "@/lib/hooks";
 import { recordOf, scheduleOf, wasTrained } from "@/lib/schedule";
 import { supabase, unwrap } from "@/lib/supabase";
@@ -243,17 +243,6 @@ function dateLabel(date: string, today: string): string {
   if (date === addDays(today, 1)) return "Tomorrow";
   const d = parseYmd(date);
   return `${d.toLocaleDateString(undefined, { weekday: "short" })} ${d.getDate()}`;
-}
-
-/** Stands in for a screen whose data has not arrived: loading, offline or failed, but never "empty". */
-function NotLoaded({ queries, rows }: { queries: UseQueryResult[]; rows: number }) {
-  const retry = () => queries.forEach((q) => q.refetch());
-  const error = queries.find((q) => q.error && q.data === undefined)?.error;
-  if (error) return <ErrorNote error={error} retry={retry} />;
-  if (queries.some((q) => q.data === undefined && q.fetchStatus === "paused")) {
-    return <p className="rounded-lg bg-surface p-5 text-ink-2">You&apos;re offline, so this can&apos;t load yet. It will as soon as you have signal.</p>;
-  }
-  return <SkeletonRows rows={rows} />;
 }
 
 /** One card per exercise: a day that lists one twice gets a single card with the sets of both. */
@@ -650,7 +639,7 @@ function SetRow({
       if (log) onClear();
       return setDraft(null);
     }
-    const wn = Number(wt);
+    const wn = typedNumber(wt);
     const rn = Number(rt);
     if (wt === "" || rt === "" || !Number.isFinite(wn) || !Number.isInteger(rn) || wn < 0 || rn < 0) return;
     if (!log || Number(log.weight) !== wn || log.reps !== rn) onSave(wn, rn);
@@ -658,7 +647,7 @@ function SetRow({
   }
 
   // Compare with the same set last time: more weight wins, then more reps.
-  const wn = Number(weight);
+  const wn = typedNumber(weight);
   const rn = Number(reps);
   const filled = weight.trim() !== "" && reps.trim() !== "" && Number.isFinite(wn) && Number.isFinite(rn);
   let delta: "up" | "same" | "down" | null = null;
@@ -677,7 +666,7 @@ function SetRow({
         aria-label={`${name}, set ${n}, weight in pounds${ghost ? `, last time ${num(Number(ghost.weight), 2)}` : ""}`}
         placeholder={ghost ? num(Number(ghost.weight), 2) : "—"}
         value={weight}
-        onChange={(e) => setDraft({ weight: e.target.value.replace(/[^\d.]/g, ""), reps })}
+        onChange={(e) => setDraft({ weight: numberChars(e.target.value), reps })}
         onKeyDown={(e) => e.key === "Enter" && commit()}
         onBlur={commit}
       />
