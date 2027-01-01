@@ -76,14 +76,15 @@ export function toDraft(p: OffProduct): FoodDraft | null {
       : tagged[1]
     : rawBrand;
   // Drinks are labelled in millilitres, and their "per 100 g" figures are per 100 ml.
-  const isLiquid = (u?: string) => !!u && /^(ml|cl|dl|l|fl\s*oz)$/i.test(u.trim());
-  const unit: "g" | "ml" =
-    isLiquid(p.serving_quantity_unit) ||
-    isLiquid(p.product_quantity_unit) ||
-    measureFromLabel(p.quantity ?? "")?.unit === "ml" ||
-    measureFromLabel(p.serving_size ?? "")?.unit === "ml"
-      ? "ml"
-      : "g";
+  const kind = (u?: string): "g" | "ml" | null =>
+    !u ? null : /^(ml|cl|dl|l|fl\s*oz)$/i.test(u.trim()) ? "ml" : /^(mg|g|kg|oz|lb)$/i.test(u.trim()) ? "g" : null;
+  const inServing = measureFromLabel(p.serving_size ?? "");
+  const exact = !!inServing && amount != null && Math.abs(inServing.amount - amount) <= amount * 0.02;
+  const ofServing = (exact ? inServing.unit : null) ?? kind(p.serving_quantity_unit) ?? inServing?.unit ?? null;
+  const ofPack = measureFromLabel(p.quantity ?? "")?.unit ?? kind(p.product_quantity_unit);
+  // The unit belongs to the serving's amount, whatever the pack says: ice cream is sold by the
+  // pint but served in grams. Without a serving amount the pack is the better guide.
+  const unit: "g" | "ml" = (basis === "100g" ? (ofPack ?? ofServing) : (ofServing ?? ofPack)) ?? "g";
 
   // Open Food Facts keeps every nutrient in grams; cholesterol and sodium read in mg.
   const nutrients: Nutrients = {};
