@@ -260,7 +260,7 @@ export async function runImport(sheet: Sheet, opts: RunOptions, shown: ImportPla
     await save("exercises", fresh);
 
     const dayId = (day: number) => idFor(`day ${days[day].row}`);
-    await save("routines", [{ id: routineId, name: opts.routineName, is_active: false, schedule_from: opts.today }]);
+    await save("routines", [{ id: routineId, name: opts.routineName, is_active: false }]);
     await save(
       "routine_days",
       days.map((d, i) => ({ id: dayId(i), routine_id: routineId, name: d.name, position: i, is_rest: d.rest })),
@@ -331,7 +331,7 @@ export async function runImport(sheet: Sheet, opts: RunOptions, shown: ImportPla
       const before = check(await supabase.from("routines").select("id").eq("is_active", true)) as { id: string }[];
       undo.wasActive = before.map((r) => r.id);
       // On before off, so there is a split in use at every moment.
-      check(await supabase.from("routines").update({ is_active: true }).eq("id", routineId));
+      check(await supabase.from("routines").update({ is_active: true, schedule_from: opts.today }).eq("id", routineId));
       check(await supabase.from("routines").update({ is_active: false }).eq("is_active", true).neq("id", routineId));
     }
     attempt.undo = null;

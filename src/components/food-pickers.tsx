@@ -12,7 +12,7 @@ import { barcodeForms, canonicalBarcode } from "@/lib/barcode";
 import { num, numberChars, typedNumber } from "@/lib/format";
 import { foodIssues, isPer100, labelUrl } from "@/lib/food-checks";
 import { hasWord, words } from "@/lib/food-words";
-import { NUTRIENTS, scaleNutrients, sumNutrients, type NutrientKey, type Nutrients } from "@/lib/nutrients";
+import { NUTRIENTS, scaleNutrients, sumNutrients, type NutrientKey, type Nutrients, withPartial } from "@/lib/nutrients";
 import { useEntries, useMyFoods, useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import { MEALS, type Food, type FoodDraft, type Macros, type Meal } from "@/lib/types";
@@ -613,7 +613,7 @@ export function Confirm({
             protein: food.protein,
             carbs: food.carbs,
             fat: food.fat,
-            nutrients: food.nutrients ?? {},
+            nutrients: withPartial(food.nutrients ?? {}, missing),
           }, { onConflict: "id" })
           .select("id")
           .single(),

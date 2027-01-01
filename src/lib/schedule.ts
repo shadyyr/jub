@@ -126,10 +126,10 @@ export function dayOneDate(routine: Routine, recent: WorkoutSession[], today: st
 export const linesUp = (routine: Routine, recent: WorkoutSession[], today: string) =>
   !routine.starts_on || daysBetween(routine.starts_on, dayOneDate(routine, recent, today)) % routine.routine_days.length === 0;
 
-/** The first date from today on that is a whole number of rounds of the split after a start date. */
-export function nextStart(startsOn: string, length: number, today: string): string {
+/** When the round that today belongs to began, counting whole rounds of the split from a start date. */
+export function currentStart(startsOn: string, length: number, today: string): string {
   const since = daysBetween(startsOn, today);
-  return since <= 0 ? startsOn : addDays(startsOn, Math.ceil(since / length) * length);
+  return since <= 0 ? startsOn : addDays(startsOn, Math.floor(since / length) * length);
 }
 
 /** Whether a workout has anything in it besides exercises marked skipped. */

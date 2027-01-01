@@ -7,7 +7,7 @@ import { Button, ErrorNote, Field, LinkButton, NotLoaded, Panel, inputClass } fr
 import { Refused, UndoToast, type Toast } from "@/components/undo-toast";
 import { parseYmd, shortDate, ymd } from "@/lib/format";
 import { useExercises, useRecentSessions, useRoutines, useToday } from "@/lib/hooks";
-import { dayOneDate, linesUp, nextStart, scheduleOf } from "@/lib/schedule";
+import { dayOneDate, linesUp, currentStart, scheduleOf } from "@/lib/schedule";
 import { supabase, unwrap } from "@/lib/supabase";
 import type { Exercise, Routine, RoutineDay, RoutineDayExercise } from "@/lib/types";
 
@@ -726,7 +726,7 @@ function StartDate({ routine, inUse, run }: { routine: Routine; inUse: boolean; 
                 : `${first} now comes around every ${weekday(dayOneDate(routine, recent.data!, today))}, not ${weekday(routine.starts_on)}.`}
       </p>
       {schedule && routine.starts_on && days.length === 7 && !linedUp ? (
-        <Button size="sm" className="mt-2" onClick={() => save(nextStart(routine.starts_on!, days.length, today))}>
+        <Button size="sm" className="mt-2" onClick={() => save(currentStart(routine.starts_on!, days.length, today))}>
           Line it up again
         </Button>
       ) : null}
