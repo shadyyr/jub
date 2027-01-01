@@ -455,13 +455,14 @@ function DayEditor({
   const [repeat, setRepeat] = useState<string | null>(null);
   const listId = useId();
   const items = day.routine_day_exercises;
-  const onDay = (name: string) => items.some((x) => x.exercises.name.toLowerCase() === name.toLowerCase());
+  const onDay = (name: string) => items.find((x) => x.exercises.name.toLowerCase() === name.toLowerCase())?.exercises.name;
 
   const addExercise = () => {
     const wanted = adding.trim();
     if (!wanted) return;
     // Sets are logged per exercise, so a second copy on the same day would write over the first.
-    if (onDay(wanted)) return setRepeat(wanted);
+    const same = onDay(wanted);
+    if (same) return setRepeat(same);
     setAdding("");
     const id = crypto.randomUUID();
     run(async () => {
@@ -625,8 +626,8 @@ function ExerciseEditor({
   run: Run;
   notify: Notify;
   dayName: string;
-  /** Whether an exercise of that name is on this day already. */
-  onDay: (name: string) => boolean;
+  /** The exercise of that name already on this day, if there is one. */
+  onDay: (name: string) => string | undefined;
   onUp?: () => void;
   onDown?: () => void;
 }) {
@@ -639,7 +640,7 @@ function ExerciseEditor({
   const wanted = newName.trim();
   // Typing the name of another exercise you have switches this slot to it, history and all.
   const existing = library.find((e) => e.id !== item.exercise_id && e.name.toLowerCase() === wanted.toLowerCase());
-  const repeats = !!existing && onDay(existing.name);
+  const repeats = !!existing && !!onDay(existing.name);
   const stopRenaming = () => {
     setNewName(name);
     setRenaming(false);

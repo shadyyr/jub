@@ -364,7 +364,8 @@ function DayWorkout({
   const extra = [...new Set([...logged, ...marked].map((x) => x.exercise_id))]
     .filter((id) => !exerciseIds.includes(id))
     .map((id) => ({ id, name: library?.find((e) => e.id === id)?.name ?? "Exercise" }));
-  const error = last.error ?? finish.error;
+  // Without signal the note about unsaved sets says enough.
+  const error = unsaved.waiting ? null : last.error;
 
   return (
     <>
@@ -409,6 +410,11 @@ function DayWorkout({
         ))}
       </div>
 
+      {finish.error ? (
+        <div className="mt-6">
+          <ErrorNote error={finish.error} />
+        </div>
+      ) : null}
       <div className="mt-6 flex items-center justify-between gap-3">
         <p className="num text-sm text-ink-2">
           {logged.length} {logged.length === 1 ? "set" : "sets"} logged
