@@ -9,6 +9,10 @@ export type FoodIssue = { kind: "no-serving" | "macros-mismatch" | "macros-missi
 /** Protein and carbs are about 4 kcal a gram, fat about 9. */
 export const kcalFromMacros = (f: Pick<FoodDraft, "protein" | "carbs" | "fat">) => f.protein * 4 + f.carbs * 4 + f.fat * 9;
 
+/** Foods that really can have no calories: drinks, and things sold for having none. */
+export const canBeZero = (f: Pick<FoodDraft, "serving_unit" | "name">) =>
+  f.serving_unit === "ml" || /\b(zero|diet|(?:sugar|calorie)[ -]?free|water|tea|coffee|salt|sweetener|stevia|gum|spices?|seasoning|vinegar|mustard)\b/i.test(f.name);
+
 /** True when the label is our "per 100 g / 100 ml" fallback rather than a real serving. */
 export const isPer100 = (f: Pick<FoodDraft, "serving_label">) => /^100 (g|ml)$/.test(f.serving_label.trim());
 
@@ -24,7 +28,9 @@ export function foodIssues(f: FoodDraft): FoodIssue[] {
     });
   }
   const fromMacros = kcalFromMacros(f);
-  if (f.kcal >= 40 && fromMacros === 0) {
+  if (f.source === "off" && f.kcal === 0 && fromMacros === 0 && !canBeZero(f)) {
+    issues.push({ kind: "macros-missing", text: "This listing says 0 calories, protein, carbs and fat. Its numbers may have been left blank." });
+  } else if (f.kcal >= 40 && fromMacros === 0) {
     issues.push({ kind: "macros-missing", text: "This listing has calories but no protein, carbs or fat, so your macros won't count it." });
   } else if (f.kcal > 0 && fromMacros > 0 && Math.abs(f.kcal - fromMacros) > Math.max(25, f.kcal * 0.35)) {
     issues.push({

@@ -1,6 +1,6 @@
 import { canonicalBarcode } from "./barcode";
 import type { FoodDraft } from "./types";
-import { kcalFromMacros, plausiblePer100 } from "./food-checks";
+import { canBeZero, kcalFromMacros, plausiblePer100 } from "./food-checks";
 import { hasWord, words } from "./food-words";
 import { NUTRIENTS, roundNutrient, type Nutrients } from "./nutrients";
 import { measureFromLabel } from "./units";
@@ -94,16 +94,17 @@ export function toDraft(p: OffProduct): FoodDraft | null {
   let amount = label ? listed : null;
 
   // A mix sold by weight with a serving in ml, such as 250 ml of soup from a 20 g sachet: the serving
-  // is what you drink, but the figures are for the powder.
+  // is what you drink, but the figures are for the powder. Many of these don't give a pack size.
   let powder = false;
-  if (label && ofServing === "ml" && ofPack === "g") {
+  if (label && ofServing === "ml" && ofPack !== "ml") {
     const made100: Figures = (key) => n(nut[`${key}_prepared_100g`]);
     const madeServing: Figures = (key) => n(nut[`${key}_prepared_serving`]);
     if (energy(madeServing) != null || (energy(made100) != null && amount)) {
       per100 = made100;
       perServing = madeServing;
-    } else if (p.nutrition_data_per !== "serving" && (energy(per100) ?? 0) >= 150) {
-      // Too rich to be the drink itself (kefir in a 500 g bottle is not), so go by weight.
+    } else if (p.nutrition_data_per !== "serving" && amount && ((energy(per100) ?? 0) * amount) / 100 > 400) {
+      // Too much for one serving, so these are the powder's own figures: go by weight. Kefir, or two
+      // tablespoons of dressing, come nowhere near it and keep their serving.
       powder = true;
       label = undefined;
       amount = null;
@@ -148,7 +149,7 @@ export function toDraft(p: OffProduct): FoodDraft | null {
     : rawBrand;
   // The unit belongs to the serving's amount, whatever the pack says: ice cream is sold by the
   // pint but served in grams. Without a serving amount the pack is the better guide.
-  const unit: "g" | "ml" = (basis === "100g" ? (ofPack ?? ofServing) : (ofServing ?? ofPack)) ?? "g";
+  const unit: "g" | "ml" = powder ? "g" : (basis === "100g" ? (ofPack ?? ofServing) : (ofServing ?? ofPack)) ?? "g";
 
   // Open Food Facts keeps every nutrient in grams; cholesterol and sodium read in mg.
   const nutrients: Nutrients = {};
@@ -249,8 +250,9 @@ export function rankResults(query: string, products: OffProduct[]): FoodDraft[] 
   // Listings of the same food should have similar calories per gram. One far off the
   // rest (a can at 592 kcal, chips at 52 kcal for 32 g) is almost always a typo.
   const density = (d: FoodDraft) => (d.serving_amount && d.serving_amount > 0 ? d.kcal / d.serving_amount : null);
-  // A drink with next to no calories is not one of those: the diet version of a food is real.
-  const isZero = (d: FoodDraft) => (d.kcal === 0 || (density(d) ?? 1) < 0.05) && kcalFromMacros(d) <= 25;
+  // A drink with next to no calories is not one of those: the diet version is real. Other foods
+  // with nothing at all were more likely left blank.
+  const isZero = (d: FoodDraft) => (d.kcal === 0 || (density(d) ?? 1) < 0.05) && kcalFromMacros(d) <= 25 && canBeZero(d);
   const densities = (full.length ? full : pool).map((r) => density(r.draft)).filter((x): x is number => x != null && x > 0).sort((a, b) => a - b);
   if (densities.length >= 4) {
     const median = densities[Math.floor(densities.length / 2)];

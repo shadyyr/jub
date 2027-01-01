@@ -388,8 +388,10 @@ export function NewFoodForm({
 }: {
   barcode: string | null;
   onDropBarcode: () => void;
-  onCreate: (f: FoodDraft) => void;
+  /** `id` is the id to save it under, the same one however often the form is come back to. */
+  onCreate: (f: FoodDraft, id: string) => void;
 }) {
+  const [id] = useState(() => crypto.randomUUID());
   const [v, setV] = useState({ name: "", brand: "", serving: "1 serving", amount: "", kcal: "", protein: "", carbs: "", fat: "" });
   const [unit, setUnit] = useState<"g" | "ml">("g");
   const [extra, setExtra] = useState<NutrientText>({});
@@ -420,7 +422,7 @@ export function NewFoodForm({
           fat: n(v.fat),
           source: "custom",
           nutrients: typedNutrients(extra),
-        });
+        }, id);
       }}
     >
       {barcode ? (
@@ -491,10 +493,9 @@ export function NewFoodForm({
   );
 }
 
-const newIds = () => ({ food: crypto.randomUUID(), entry: crypto.randomUUID() });
-
 export function Confirm({
   food: listed,
+  newFoodId,
   date,
   initialMeal,
   back,
@@ -505,6 +506,8 @@ export function Confirm({
   onDone,
 }: {
   food: FoodDraft;
+  /** The id to save a food made in New food under. */
+  newFoodId?: string;
   date: string;
   initialMeal: Meal;
   back: string;
@@ -525,7 +528,7 @@ export function Confirm({
   const [edits, setEdits] = useState<(Macros & { nutrients: Nutrients }) | null>(null);
   const [editing, setEditing] = useState(false);
   // Chosen before sending, so a save repeated after a lost reply lands on the same rows.
-  const [ids, setIds] = useState(newIds);
+  const [ids] = useState(() => ({ food: newFoodId ?? crypto.randomUUID(), entry: crypto.randomUUID() }));
   const food: FoodDraft = edits ? { ...listed, ...edits } : listed;
   const measure = measureOf(food);
   const issues = foodIssues(food);
@@ -621,8 +624,6 @@ export function Confirm({
       await onLogged?.();
     },
     onSuccess: () => {
-      // This screen can be come back to, and logging again then is a new entry.
-      setIds(newIds());
       onDone?.();
       qc.invalidateQueries({ queryKey: ["entries", date] });
       qc.invalidateQueries({ queryKey: ["foods"] });
@@ -791,8 +792,9 @@ export function Confirm({
 
       <div className="flex gap-2">
         <Button onClick={onCancel}>Back</Button>
-        <Button type="submit" variant="primary" disabled={!valid || log.isPending} className="flex-1">
-          {log.isPending ? "Logging…" : "Log food"}
+        <Button type="submit" variant="primary" disabled={!valid || log.isPending || log.isSuccess} className="flex-1">
+          {/* Still busy until the diary has opened, which can take a moment. */}
+          {log.isPending || log.isSuccess ? "Logging…" : "Log food"}
         </Button>
       </div>
     </form>

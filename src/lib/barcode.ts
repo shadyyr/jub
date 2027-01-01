@@ -23,8 +23,9 @@ export function canonicalBarcode(code: string): string {
   const digits = code.replace(/\D/g, "");
   if (digits.length === 12) return `0${digits}`;
   if (digits.length === 14 && digits.startsWith("0")) return digits.slice(1);
-  // Eight digits are usually a code of their own (EAN-8), so they are only expanded when they can't be.
-  if (digits.length === 8 && !checksOut(digits)) {
+  // Eight digits can also be a code of their own (EAN-8), but those never start with 0 outside a
+  // shop's own labels, so that is a short US code. Any other is only expanded when it can't be EAN-8.
+  if (digits.length === 8 && (digits.startsWith("0") || !checksOut(digits))) {
     const full = expandUpcE(digits);
     if (full) return `0${full}`;
   }

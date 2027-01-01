@@ -32,8 +32,10 @@ function AddFood() {
   const [picked, setPicked] = useState<FoodDraft | null>(null);
   // Counts foods picked, so each gets its own confirm step with nothing carried over.
   const [pick, setPick] = useState(0);
-  const choose = (f: FoodDraft) => {
+  const [newFoodId, setNewFoodId] = useState<string>();
+  const choose = (f: FoodDraft, id?: string) => {
     setPicked(f);
+    setNewFoodId(id);
     setPick((n) => n + 1);
   };
   const [prefillBarcode, setPrefillBarcode] = useState<string | null>(null);
@@ -59,6 +61,7 @@ function AddFood() {
         <Confirm
           key={pick}
           food={picked}
+          newFoodId={newFoodId}
           date={date}
           initialMeal={initialMeal}
           back={back}
