@@ -139,9 +139,12 @@ h2 {
   color: var(--bg);
 }
 
-* {
-  scrollbar-color: var(--line-strong) transparent;
-  scrollbar-width: thin;
+/* In the base layer so a utility can still hide the scrollbar on a single element. */
+@layer base {
+  * {
+    scrollbar-color: var(--line-strong) transparent;
+    scrollbar-width: thin;
+  }
 }
 
 :focus-visible {

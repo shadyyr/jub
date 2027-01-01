@@ -1,5 +1,5 @@
 import { addDays, parseYmd, ymd } from "./format";
-import type { Routine, RoutineDay, WorkoutSession } from "./types";
+import type { RecentSession, Routine, RoutineDay, WorkoutSession } from "./types";
 
 /** A workout left open keeps going past midnight for this long, then counts as over. */
 const OPEN_FOR_MS = 6 * 60 * 60 * 1000;
@@ -13,8 +13,13 @@ export type Schedule = {
   currentId: string;
   /** The next day with something to train, today included. */
   nextId: string;
-  /** When each day of the split comes up, by day id. */
+  /**
+   * The date of each day of the split, by day id, for the pass through the split being shown.
+   * Days already behind us keep the date they had; the next day to train has the date it comes up.
+   */
   dates: Map<string, string>;
+  /** The date that pass through the split began. */
+  passFrom: string;
   /** Training days that passed with nothing logged, oldest first. */
   missed: { day_id: string; date: string }[];
 };
@@ -91,21 +96,34 @@ export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: st
     if (isTrainable(d)) missed.push({ day_id: d.id, date: addDays(today, -back) });
   }
 
-  const current = days[wrap(slot)];
-  let next = current;
-  for (let i = 0; i < n; i++) {
-    const d = days[wrap(slot + i)];
-    if (isTrainable(d)) {
-      next = d;
-      break;
-    }
-  }
+  const untilNext = Math.max(0, days.findIndex((_, i) => isTrainable(days[wrap(slot + i)])));
+  const next = days[wrap(slot + untilNext)];
+  // With today's workout already done, look ahead to the next one rather than to a rest day.
+  const shown = date > today ? slot + untilNext : slot;
+  const passStart = shown - wrap(shown);
+  const dates = new Map(days.map((d, i) => [d.id, addDays(date, passStart + i - slot)]));
+  dates.set(next.id, addDays(date, untilNext));
   return {
     open,
-    // With today's workout already done, look ahead to the next one rather than to a rest day.
-    currentId: date > today ? next.id : current.id,
+    currentId: days[wrap(shown)].id,
     nextId: next.id,
-    dates: new Map(days.map((d, i) => [d.id, addDays(date, wrap(i - slot))])),
+    dates,
+    passFrom: addDays(date, passStart - slot),
     missed,
   };
+}
+
+/** Whether a workout has anything in it besides exercises marked skipped. */
+export const wasTrained = (s: RecentSession) =>
+  s.set_logs.length > 0 || s.session_exercise_status.some((x) => x.status !== "skipped");
+
+/**
+ * The workout already recorded for a day of the split in the pass being shown, trained or skipped.
+ * The day coming up next has none: opening it starts a new workout.
+ */
+export function recordOf(dayId: string, schedule: Schedule, recent: RecentSession[], today: string): RecentSession | null {
+  const date = schedule.dates.get(dayId)!;
+  if (date > today || dayId === schedule.nextId) return null;
+  const from = date === today ? today : schedule.passFrom;
+  return recent.find((s) => s.routine_day_id === dayId && s.session_date >= from && s.session_date <= today) ?? null;
 }
