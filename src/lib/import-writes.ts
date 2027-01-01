@@ -151,9 +151,13 @@ export async function settleImport(record: ImportRecord, journal: Journal): Prom
   const inUse = !!split && (split.is_active || onSplit.some((w) => !ours.includes(w.id)));
   // Long after, a half-finished import has become part of the history if anything in it was used.
   const old = Date.now() - record.at > 24 * 60 * 60 * 1000;
-  if (old && (inUse || ours.length < own.length)) return "kept";
-
+  const keepSplit = () => supabase.from("routines").update({ name: record.name }).eq("id", record.routineId).abortSignal(timeout());
   journal.sameUser();
+  if (old && (inUse || ours.length < own.length)) {
+    check(await keepSplit());
+    return "kept";
+  }
+
   if (split && !inUse) {
     journal.write({ ...record, clearing: true });
     const gone = check(
@@ -164,7 +168,7 @@ export async function settleImport(record: ImportRecord, journal: Journal): Prom
   }
   journal.sameUser();
   await inParts(ours, (part) => supabase.from("workout_sessions").delete().in("id", part).abortSignal(timeout()));
-  if (inUse) check(await supabase.from("routines").update({ name: record.name }).eq("id", record.routineId).abortSignal(timeout()));
+  if (inUse) check(await keepSplit());
   return inUse || ours.length < own.length ? "kept" : "cleared";
 }
 
@@ -200,14 +204,15 @@ const outline = (p: ImportPlan) => p.sessions.map((s) => `${s.week}:${s.day}:${s
 
 /**
  * Writes the split and every past workout, exactly as in `shown`, the plan on the screen.
- * Throws with a message for the screen if that didn't work out.
+ * Throws with a message for the screen if that didn't work out. "earlier" means it stopped because
+ * the import before it turned out to have gone through, which changes what there is to add.
  */
-export async function runImport(sheet: Sheet, opts: RunOptions, shown: ImportPlan, journal: Journal): Promise<void> {
+export async function runImport(sheet: Sheet, opts: RunOptions, shown: ImportPlan, journal: Journal): Promise<"done" | "earlier"> {
   let plan: ImportPlan;
   let known: { id: string; name: string }[];
   let wasActive: string[] = [];
   try {
-    await settleLeftover(journal);
+    if ((await settleLeftover(journal)) === "done") return "earlier";
     const span = dateSpan(sheet, opts);
     plan = planImport(sheet, { ...opts, existing: span ? await fetchExisting(span.from, span.to) : [] });
     known = await readAll((a, b) => supabase.from("exercises").select("id,name").order("id").range(a, b).abortSignal(timeout()));
@@ -327,6 +332,7 @@ export async function runImport(sheet: Sheet, opts: RunOptions, shown: ImportPla
     if (!named.length) throw new Error("the split was deleted while it was being saved");
     await finish(record, opts.makeActive, journal);
     journal.write(null);
+    return "done";
   } catch (e) {
     let settled: Settled | null;
     try {
@@ -335,7 +341,7 @@ export async function runImport(sheet: Sheet, opts: RunOptions, shown: ImportPla
       throw new Error(`${reason(e)} ${LATER}`);
     }
     // Only an answer was lost: the import itself had gone through.
-    if (settled === "done") return;
+    if (settled === "done") return "done";
     throw new Error(
       settled === "kept"
         ? `${reason(e)} The import didn't finish. Workouts you have changed since were kept.`

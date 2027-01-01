@@ -110,6 +110,8 @@ function alone(work: () => Promise<void>): Promise<void> {
   return next;
 }
 
+const countsOf = (record: ImportRecord) => ({ workouts: record.workouts.length, sets: record.workouts.reduce((n, w) => n + w.sets.length, 0) });
+
 /** Brings an import that was cut off to an end, trying a few times if there is no answer. */
 function settle() {
   const user = owner;
@@ -122,7 +124,7 @@ function settle() {
   settling = true;
   updateImport({ leftover: true });
   let result: Awaited<ReturnType<typeof settleLeftover>> = null;
-  const counts = { workouts: readRecord(user)!.workouts.length, sets: readRecord(user)!.workouts.reduce((n, w) => n + w.sets.length, 0) };
+  const counts = countsOf(readRecord(user)!);
   alone(async () => {
     result = await settleLeftover(journalOf(user));
   })
@@ -187,12 +189,19 @@ export function saveImport(sheet: Sheet, opts: RunOptions, shown: ImportPlan) {
   const user = owner;
   if (!user || job.phase === "running") return;
   clearTimeout(timer);
+  let done = { workouts: shown.sessions.length, sets: shown.setCount };
+  const before = job.phase === "failed" ? readRecord(user) : null;
   updateImport({ phase: "running", error: null });
-  alone(() => runImport(sheet, opts, shown, journalOf(user)))
+  alone(async () => {
+    if ((await runImport(sheet, opts, shown, journalOf(user))) === "done") return;
+    // Pressing Import again after a try that had gone through after all. There is nothing more to do.
+    if (!before) throw new Error("An earlier import has just been finished, so your log has changed. Look over the numbers, then press Import again.");
+    done = countsOf(before);
+  })
     .then(
       () => {
         if (owner !== user) return;
-        updateImport({ ...EMPTY, source: job.source, phase: "done", done: { workouts: shown.sessions.length, sets: shown.setCount } });
+        updateImport({ ...EMPTY, source: job.source, phase: "done", done });
       },
       (e: unknown) => {
         if (owner !== user) return;
