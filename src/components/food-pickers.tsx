@@ -580,13 +580,14 @@ export function Confirm({
               .limit(1),
           ) as { id: string }[];
           foodId = dupe[0]?.id ?? null;
-          if (foodId && edits) {
+          if (foodId) {
             // The saved copy may use another serving size, so the serving goes along with the numbers.
             const { serving_label, serving_amount, serving_unit } = food;
+            const corrected = edits ? { ...edits, serving_label, serving_amount, serving_unit } : {};
             unwrap(
               await supabase
                 .from("foods")
-                .update({ ...edits, serving_label, serving_amount, serving_unit, last_used_at: new Date().toISOString() })
+                .update({ ...corrected, last_used_at: new Date().toISOString() })
                 .eq("id", foodId)
                 .select("id"),
             );

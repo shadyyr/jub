@@ -24,6 +24,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (isConfigured && !loading && !user) router.replace("/login");
+    // Ready in advance, so signing out without signal still has somewhere to go.
+    if (user) router.prefetch("/login");
   }, [loading, user, router]);
 
   // New accounts go through setup once, before anything else.

@@ -4,7 +4,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import Link from "next/link";
 import { useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 
-type Variant = "primary" | "secondary" | "quiet" | "danger";
+type Variant = "primary" | "secondary" | "quiet" | "danger" | "destroy";
 
 const base =
   "inline-flex items-center justify-center gap-2 rounded-full font-semibold whitespace-nowrap select-none " +
@@ -16,6 +16,8 @@ const variants: Record<Variant, string> = {
   secondary: "bg-surface-2 text-ink hover:bg-surface-3",
   quiet: "text-ink-2 hover:bg-surface-2 hover:text-ink",
   danger: "text-bad hover:bg-bad-soft",
+  // The last step of something that deletes.
+  destroy: "bg-bad text-bg hover:opacity-85",
 };
 
 const sizes = { md: "h-12 px-5 text-base", sm: "h-9 px-3.5 text-sm", icon: "size-11", "icon-sm": "size-9" };
@@ -85,7 +87,9 @@ export function Panel({ children, className = "" }: { children: ReactNode; class
 
 export function ErrorNote({ error, retry }: { error: unknown; retry?: () => void }) {
   if (!error) return null;
-  const message = error instanceof Error ? error.message : String(error);
+  const raw = error instanceof Error ? error.message : String(error);
+  // Each browser has its own words for a request that never got through.
+  const message = /failed to fetch|load failed|networkerror|aborted|timed out/i.test(raw) ? "Couldn't connect. Check your signal and try again." : raw;
   return (
     <div role="alert" className="flex items-center justify-between gap-3 rounded-md bg-bad-soft px-3.5 py-3 text-sm text-bad">
       <span>{message}</span>

@@ -159,6 +159,7 @@ function Weeks() {
   // Not repeated automatically: a second go would note what is left, not what was there, for the undo.
   const removeExercise = useMutation({
     retry: 0,
+    networkMode: "always",
     mutationFn: async ({ id, exerciseId, name }: { id: string; exerciseId: string; name: string }) => {
       const session = await latest(id);
       const others = new Set(
@@ -189,6 +190,7 @@ function Weeks() {
 
   const removeDay = useMutation({
     retry: 0,
+    networkMode: "always",
     mutationFn: async (id: string) => {
       const session = await latest(id);
       await deleteDay(id);
@@ -427,7 +429,7 @@ function ConfirmDeleteDay({
             <Button className="flex-1" onClick={onCancel} disabled={busy} autoFocus>
               Keep it
             </Button>
-            <Button className="flex-1 bg-bad text-bg hover:bg-bad hover:opacity-85" onClick={onConfirm} disabled={busy}>
+            <Button variant="destroy" className="flex-1" onClick={onConfirm} disabled={busy}>
               {busy ? "Deleting…" : "Delete day"}
             </Button>
           </div>
@@ -506,13 +508,22 @@ function ExerciseHistory({ id }: { id: string }) {
 
   const history = useQuery({
     queryKey: ["history", id],
-    queryFn: async () =>
-      unwrap(
-        await supabase
-          .from("set_logs")
-          .select("set_number,weight,reps,session_id,workout_sessions!inner(session_date,day_name,started_at)")
-          .eq("exercise_id", id),
-      ) as unknown as Row[],
+    queryFn: async () => {
+      // The database hands over 1,000 rows at most at a time, which is a few years of one exercise.
+      const rows: Row[] = [];
+      for (;;) {
+        const page = unwrap(
+          await supabase
+            .from("set_logs")
+            .select("set_number,weight,reps,session_id,workout_sessions!inner(session_date,day_name,started_at)")
+            .eq("exercise_id", id)
+            .order("id")
+            .range(rows.length, rows.length + 999),
+        ) as unknown as Row[];
+        rows.push(...page);
+        if (page.length < 1000) return rows;
+      }
+    },
   });
 
   const groups = new Map<string, SessionGroup>();
@@ -544,7 +555,7 @@ function ExerciseHistory({ id }: { id: string }) {
       </header>
 
       {!history.data ? (
-        <NotLoaded queries={[history]} rows={5} />
+        <NotLoaded queries={[history, exercises]} rows={5} />
       ) : sessions.length === 0 ? (
         <p className="rounded-lg bg-surface p-5 text-ink-2">
           No sets logged for {name} yet. They show up here after your first session.

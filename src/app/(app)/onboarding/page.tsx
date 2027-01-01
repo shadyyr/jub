@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Button, ErrorNote, Field, Segmented, SkeletonRows, inputClass } from "@/components/ui";
+import { Button, ErrorNote, Field, NotLoaded, Segmented, inputClass } from "@/components/ui";
 import { numberChars, typedNumber } from "@/lib/format";
 import { ACTIVITY, RATES, calculateGoals, fiberAndSugarFor, type Activity, type Goal, type Sex } from "@/lib/goals";
 import { useProfile } from "@/lib/hooks";
@@ -19,8 +19,8 @@ const GOALS: { id: Goal; label: string; detail: string }[] = [
 
 export default function OnboardingPage() {
   const profile = useProfile();
-  if (profile.error) return <ErrorNote error={profile.error} retry={() => profile.refetch()} />;
-  if (!profile.data) return <SkeletonRows rows={6} />;
+  // A failed refresh in the background must not take the form away.
+  if (!profile.data) return <NotLoaded queries={[profile]} rows={6} />;
   return <Setup profile={profile.data} />;
 }
 
@@ -149,6 +149,7 @@ function Setup({ profile }: { profile: Profile }) {
     );
 
   const save = useMutation({
+    networkMode: "always",
     mutationFn: async (skip: boolean) =>
       unwrap(
         await supabase
@@ -178,7 +179,9 @@ function Setup({ profile }: { profile: Profile }) {
           .select()
           .single(),
       ) as Profile,
-    onSuccess: (row) => {
+    onSuccess: async (row) => {
+      // A refresh that started before this save would put the old answers back.
+      await qc.cancelQueries({ queryKey: ["profile", profile.id] });
       qc.setQueryData(["profile", profile.id], row);
       router.replace(returning ? "/settings" : "/food");
     },

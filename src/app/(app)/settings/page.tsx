@@ -107,10 +107,16 @@ function GoalsForm({ profile }: { profile: Profile }) {
   const macroKcal = parsed.protein_goal * 4 + parsed.carb_goal * 4 + parsed.fat_goal * 9;
 
   const save = useMutation({
-    mutationFn: async () => unwrap(await supabase.from("profiles").update(changes).eq("id", profile.id).select().single()) as Profile,
-    onSuccess: (row) => {
+    // Says so when there is no signal, rather than sitting on "Saving…".
+    networkMode: "always",
+    mutationFn: async (sent: Partial<Record<Goal, number>>) =>
+      unwrap(await supabase.from("profiles").update(sent).eq("id", profile.id).select().single()) as Profile,
+    onSuccess: async (row, sent) => {
+      // A refresh that started before this save would put the old goals back.
+      await qc.cancelQueries({ queryKey: ["profile", profile.id] });
       qc.setQueryData(["profile", profile.id], row);
-      setTyped({});
+      // Anything typed since it was sent stays.
+      setTyped((now) => Object.fromEntries(Object.entries(now).filter(([k, x]) => Number(x) !== sent[k as Goal])));
       setSaved(true);
     },
   });
@@ -119,7 +125,7 @@ function GoalsForm({ profile }: { profile: Profile }) {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (valid) save.mutate();
+        if (valid) save.mutate(changes);
       }}
     >
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -211,7 +217,7 @@ function DeleteAccount({ email }: { email: string }) {
             <Button
               type="submit"
               disabled={!matches || remove.isPending}
-              className="bg-bad text-bg hover:bg-bad hover:opacity-85"
+              variant="destroy"
             >
               {remove.isPending ? "Deleting…" : "Delete my account"}
             </Button>

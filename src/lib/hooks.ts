@@ -107,7 +107,7 @@ const HISTORY_SELECT =
 
 /** One workout as it is in the database right now, or null if it is gone. */
 export const fetchWorkout = async (id: string) =>
-  unwrap(await supabase.from("workout_sessions").select(HISTORY_SELECT).eq("id", id).maybeSingle()) as unknown as HistorySession | null;
+  unwrap(await supabase.from("workout_sessions").select(HISTORY_SELECT).eq("id", id).retry(false).maybeSingle()) as unknown as HistorySession | null;
 
 /** A day that was missed altogether: nothing logged and every exercise skipped. */
 export const isSkippedDay = (s: HistorySession) =>

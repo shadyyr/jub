@@ -663,6 +663,7 @@ function SetRow({
         className={cell}
         inputMode="decimal"
         enterKeyHint="next"
+        maxLength={8}
         aria-label={`${name}, set ${n}, weight in pounds${ghost ? `, last time ${num(Number(ghost.weight), 2)}` : ""}`}
         placeholder={ghost ? num(Number(ghost.weight), 2) : "—"}
         value={weight}
@@ -675,6 +676,7 @@ function SetRow({
           className={`${cell} ${delta ? "pr-9" : ""}`}
           inputMode="numeric"
           enterKeyHint="done"
+          maxLength={3}
           aria-label={`${name}, set ${n}, reps${ghost ? `, last time ${ghost.reps}` : ""}`}
           placeholder={ghost ? String(ghost.reps) : "—"}
           value={reps}

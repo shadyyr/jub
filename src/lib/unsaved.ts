@@ -231,6 +231,8 @@ export function startUnsaved(userId: string, qc: QueryClient) {
     if (e.key !== storageKey()) return;
     state = read();
     listeners.forEach((l) => l());
+    // The other tab may have started a workout or saved sets this one has not seen.
+    for (const key of ["sessions-recent", "sets", "status"]) qc.invalidateQueries({ queryKey: [key] });
   };
   window.addEventListener("online", send);
   window.addEventListener("storage", onStorage);
