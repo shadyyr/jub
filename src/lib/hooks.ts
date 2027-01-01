@@ -26,7 +26,9 @@ export function useProfile() {
   return useQuery({
     queryKey: ["profile", user?.id],
     enabled: !!user,
-    staleTime: Infinity,
+    // Goals can be changed on another device, so look again on coming back to the app.
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
     queryFn: async (): Promise<Profile> => {
       const existing = unwrap(await supabase.from("profiles").select("*").eq("id", user!.id).maybeSingle());
       if (existing) return existing as Profile;

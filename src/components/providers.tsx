@@ -2,7 +2,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { User } from "@supabase/supabase-js";
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { isConfigured, supabase } from "@/lib/supabase";
 import { startUnsaved } from "@/lib/unsaved";
 
@@ -46,16 +46,20 @@ export function Providers({ children }: { children: React.ReactNode }) {
       }),
   );
   const [auth, setAuth] = useState<Auth>({ user: null, loading: isConfigured });
+  // Whose data is in the cache.
+  const owner = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isConfigured) return;
-    supabase.auth.getSession().then(({ data }) => {
-      setAuth({ user: data.session?.user ?? null, loading: false });
-    });
-    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
-      setAuth({ user: session?.user ?? null, loading: false });
-      if (event === "SIGNED_OUT") client.clear();
-    });
+    const set = (user: User | null) => {
+      // One account can also replace another without a sign-out, through an emailed link for example.
+      const id = user?.id ?? null;
+      if (owner.current && owner.current !== id) client.clear();
+      owner.current = id;
+      setAuth({ user, loading: false });
+    };
+    supabase.auth.getSession().then(({ data }) => set(data.session?.user ?? null));
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => set(session?.user ?? null));
     return () => sub.subscription.unsubscribe();
   }, [client]);
 

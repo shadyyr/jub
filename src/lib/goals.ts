@@ -55,11 +55,16 @@ export type GoalResult = {
   fat: number;
   /** True when the pace asked for would go under the safe minimum, so calories were held there. */
   floored: boolean;
+  /** True when that safe minimum is about what they burn, or more, so no weight would come off. */
+  cannotLose: boolean;
   /** Pace the final calorie target actually works out to, lb per week. */
   effectiveRate: number;
   /** Weeks to reach the desired weight at that pace, or null when it does not apply. */
   weeks: number | null;
 };
+
+/** A smaller daily deficit than this is lost in the noise of any estimate. */
+const MIN_DEFICIT = 50;
 
 export function calculateGoals(i: GoalInput): GoalResult {
   const kg = i.weightLb * 0.45359237;
@@ -75,7 +80,9 @@ export function calculateGoals(i: GoalInput): GoalResult {
   const floored = i.goal === "lose" && wanted < floor;
   const calories = Math.round((floored ? floor : wanted) / 10) * 10;
   const adjustment = calories - maintenance;
-  const effectiveRate = Math.abs(adjustment) * 7 / KCAL_PER_LB;
+  // Someone small can burn less than the safe minimum. Eating at it would then not lose anything.
+  const cannotLose = i.goal === "lose" && adjustment > -MIN_DEFICIT;
+  const effectiveRate = cannotLose ? 0 : Math.abs(adjustment) * 7 / KCAL_PER_LB;
 
   // Protein per pound of body weight: higher when cutting to hold on to muscle, and
   // based on the target weight then so it is not inflated by weight still to lose.
@@ -105,6 +112,7 @@ export function calculateGoals(i: GoalInput): GoalResult {
     carbs,
     fat,
     floored,
+    cannotLose,
     effectiveRate: Math.round(effectiveRate * 100) / 100,
     weeks,
   };

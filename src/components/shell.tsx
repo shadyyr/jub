@@ -86,7 +86,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <div className="mx-auto w-full max-w-2xl">{loading || !user || needsSetup ? (
             <SkeletonRows rows={6} />
           ) : (
-            <div key={pathname} className="anim-page">
+            <div key={`${user.id} ${pathname}`} className="anim-page">
               {children}
             </div>
           )}

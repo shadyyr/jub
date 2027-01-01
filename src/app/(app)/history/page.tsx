@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { HistorySheet } from "@/components/history-sheet";
-import { Button, ErrorNote, LinkButton, PageHeader, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
+import { Button, ErrorNote, LinkButton, NotLoaded, PageHeader, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
 import { UndoToast, type Toast } from "@/components/undo-toast";
 import { WeightChart, type ChartPoint } from "@/components/weight-chart";
 import { addDays, dateRange, dayLabel, num, shortDate, weekNumber, ymd } from "@/lib/format";
@@ -205,9 +205,8 @@ function Weeks() {
     },
   });
 
-  if (q.isLoading) return <SkeletonRows rows={5} />;
-  if (q.error) return <ErrorNote error={q.error} retry={() => q.refetch()} />;
-  const { start, sessions } = q.data!;
+  if (!q.data) return <NotLoaded queries={[q]} rows={5} />;
+  const { start, sessions } = q.data;
   const overlays = (
     <>
       <UndoToast toast={toast} onClose={() => setToast(null)} />
@@ -446,10 +445,9 @@ function ExerciseList() {
 
   return (
     <>
-      <ErrorNote error={exercises.error} retry={() => exercises.refetch()} />
-      {exercises.isLoading ? (
-        <SkeletonRows rows={6} />
-      ) : exercises.data?.length === 0 ? (
+      {!exercises.data ? (
+        <NotLoaded queries={[exercises]} rows={6} />
+      ) : exercises.data.length === 0 ? (
         <div className="rounded-lg bg-surface p-5">
           <p className="text-ink-2">
             Each exercise in your split gets a page here with every set you have logged and how the weight has moved.
@@ -460,7 +458,7 @@ function ExerciseList() {
         </div>
       ) : (
         <>
-          {(exercises.data?.length ?? 0) > 8 ? (
+          {exercises.data.length > 8 ? (
             <input
               className={`${inputClass} mb-4`}
               type="search"
@@ -545,10 +543,8 @@ function ExerciseHistory({ id }: { id: string }) {
         <h1 className="text-2xl font-bold">{name}</h1>
       </header>
 
-      <ErrorNote error={history.error} retry={() => history.refetch()} />
-
-      {history.isLoading ? (
-        <SkeletonRows rows={5} />
+      {!history.data ? (
+        <NotLoaded queries={[history]} rows={5} />
       ) : sessions.length === 0 ? (
         <p className="rounded-lg bg-surface p-5 text-ink-2">
           No sets logged for {name} yet. They show up here after your first session.
@@ -602,7 +598,8 @@ type DayEntry = { entry_date: string; kcal: number; servings: number; nutrients:
 
 /** The last 30 days of eating, one row per logged day, against the daily goals. */
 function FoodDays() {
-  const profile = useProfile().data;
+  const profileQuery = useProfile();
+  const profile = profileQuery.data;
   const since = addDays(ymd(), -29);
   const q = useQuery({
     queryKey: ["history", "food", since],
@@ -618,18 +615,19 @@ function FoodDays() {
       ) as DayEntry[],
   });
 
-  if (q.error) return <ErrorNote error={q.error} retry={() => q.refetch()} />;
-  if (q.isLoading || !profile) return <SkeletonRows rows={6} />;
+  if (!q.data || !profile) return <NotLoaded queries={[q, profileQuery]} rows={6} />;
 
   const byDay = new Map<string, DayEntry[]>();
-  for (const e of q.data!) byDay.set(e.entry_date, [...(byDay.get(e.entry_date) ?? []), e]);
+  for (const e of q.data) byDay.set(e.entry_date, [...(byDay.get(e.entry_date) ?? []), e]);
   const days = [...byDay.entries()].map(([date, list]) => {
-    const { total } = sumNutrients(list);
+    // A day whose foods don't list a nutrient has no figure for it, which is not the same as none.
+    const { total, missing } = sumNutrients(list);
     return {
       date,
       kcal: list.reduce((n, e) => n + e.kcal * e.servings, 0),
-      fiber: total.fiber ?? 0,
-      sugar: total.added_sugar ?? 0,
+      fiber: total.fiber,
+      sugar: total.added_sugar,
+      partial: { fiber: !!missing.fiber, sugar: !!missing.added_sugar },
     };
   });
 
@@ -644,9 +642,15 @@ function FoodDays() {
     );
   }
 
-  const avg = (k: "kcal" | "fiber" | "sugar") => days.reduce((n, d) => n + d[k], 0) / days.length;
-  const fiberMet = days.filter((d) => d.fiber >= profile.fiber_goal).length;
-  const sugarOver = days.filter((d) => d.sugar > profile.added_sugar_goal).length;
+  const mean = (list: number[]) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : null);
+  const known = (k: "fiber" | "sugar") => days.map((d) => d[k]).filter((x) => x != null);
+  const fiber = known("fiber");
+  const sugar = known("sugar");
+  const avgFiber = mean(fiber);
+  const avgSugar = mean(sugar);
+  const fiberMet = fiber.filter((x) => x >= profile.fiber_goal).length;
+  const sugarOver = sugar.filter((x) => x > profile.added_sugar_goal).length;
+  const partial = days.some((d) => (d.partial.fiber && d.fiber != null) || (d.partial.sugar && d.sugar != null));
 
   return (
     <div className="space-y-3">
@@ -657,30 +661,29 @@ function FoodDays() {
         <dl className="num mt-3 grid grid-cols-3 gap-3">
           <div>
             <dt className="text-xs text-ink-3">Calories</dt>
-            <dd className="text-lg font-bold">{Math.round(avg("kcal")).toLocaleString()}</dd>
+            <dd className="text-lg font-bold">{Math.round(mean(days.map((d) => d.kcal))!).toLocaleString()}</dd>
             <dd className="text-xs text-ink-3">goal {profile.calorie_goal.toLocaleString()}</dd>
           </div>
           <div>
             <dt className="text-xs text-ink-3">Fiber</dt>
-            <dd className="text-lg font-bold">{Math.round(avg("fiber"))} g</dd>
-            <dd className="text-xs text-ink-3">
-              hit {fiberMet} of {days.length}
-            </dd>
+            <dd className="text-lg font-bold">{avgFiber == null ? "–" : `${Math.round(avgFiber)} g`}</dd>
+            <dd className="text-xs text-ink-3">{fiber.length ? `hit ${fiberMet} of ${fiber.length}` : "not listed"}</dd>
           </div>
           <div>
             <dt className="text-xs text-ink-3">Added sugar</dt>
-            <dd className={`text-lg font-bold ${avg("sugar") > profile.added_sugar_goal ? "text-bad" : ""}`}>{Math.round(avg("sugar"))} g</dd>
-            <dd className="text-xs text-ink-3">
-              over on {sugarOver} of {days.length}
+            <dd className={`text-lg font-bold ${avgSugar != null && avgSugar > profile.added_sugar_goal ? "text-bad" : ""}`}>
+              {avgSugar == null ? "–" : `${Math.round(avgSugar)} g`}
             </dd>
+            <dd className="text-xs text-ink-3">{sugar.length ? `over on ${sugarOver} of ${sugar.length}` : "not listed"}</dd>
           </div>
         </dl>
+        {partial ? <p className="mt-3 text-xs text-ink-3">* Some foods that day don&apos;t list it, so the real total may be higher.</p> : null}
       </div>
       <Panel>
         <ul className="divide-y divide-line">
           {days.map((d) => {
-            const over = d.sugar > profile.added_sugar_goal;
-            const met = d.fiber >= profile.fiber_goal;
+            const over = d.sugar != null && d.sugar > profile.added_sugar_goal;
+            const met = d.fiber != null && d.fiber >= profile.fiber_goal;
             return (
               <li key={d.date}>
                 <Link
@@ -691,10 +694,12 @@ function FoodDays() {
                     <span className="block font-medium">{dayLabel(d.date)}</span>
                     <span className="num mt-0.5 flex flex-wrap gap-x-3 text-xs text-ink-3">
                       <span className={met ? "text-good" : ""}>
-                        Fiber {num(d.fiber)}/{profile.fiber_goal} g
+                        {d.fiber == null ? "Fiber not listed" : `Fiber ${num(d.fiber)}${d.partial.fiber ? "*" : ""}/${profile.fiber_goal} g`}
                       </span>
                       <span className={over ? "text-bad" : ""}>
-                        Added sugar {num(d.sugar)}/{profile.added_sugar_goal} g
+                        {d.sugar == null
+                          ? "Added sugar not listed"
+                          : `Added sugar ${num(d.sugar)}${d.partial.sugar ? "*" : ""}/${profile.added_sugar_goal} g`}
                       </span>
                     </span>
                   </span>

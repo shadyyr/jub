@@ -79,7 +79,13 @@ export default function LoginPage() {
           : res.error.message,
       );
     } else if (mode === "up" && !res.data.session) {
-      setNotice(`Account created. Open the confirmation link we sent to ${email}, then sign in here.`);
+      // An address that already has an account gets this same answer, with nothing sent and no identities.
+      const fresh = !!res.data.user?.identities?.length;
+      setNotice(
+        fresh
+          ? `Account created. Open the confirmation link we sent to ${email}, then sign in here.`
+          : `If ${email} is new to jub, we've sent it a confirmation link. If you already have an account, sign in here.`,
+      );
       switchTo("in");
     }
   }
