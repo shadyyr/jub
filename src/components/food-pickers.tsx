@@ -1,19 +1,34 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Info, ScanBarcode, Search, TriangleAlert } from "lucide-react";
+import { ChevronRight, ScanBarcode, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Scanner } from "@/components/scanner";
-import { Button, ErrorNote, Field, Panel, SkeletonRows, inputClass } from "@/components/ui";
-import { num } from "@/lib/format";
+import { LargeNote, Note, WeightNote, isLarge, looksLikeWeight } from "@/components/food-notes";
 import { MoreNutrients } from "@/components/nutrients";
+import { Scanner } from "@/components/scanner";
+import { Button, ErrorNote, Field, NotLoaded, Panel, inputClass } from "@/components/ui";
+import { barcodeForms, canonicalBarcode } from "@/lib/barcode";
+import { num, numberChars, typedNumber } from "@/lib/format";
 import { foodIssues, isPer100, labelUrl } from "@/lib/food-checks";
+import { hasWord, words } from "@/lib/food-words";
 import { NUTRIENTS, scaleNutrients, sumNutrients, type NutrientKey, type Nutrients } from "@/lib/nutrients";
 import { useEntries, useMyFoods, useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import { MEALS, type Food, type FoodDraft, type Macros, type Meal } from "@/lib/types";
-import { fromServings, measureFromLabel, measureOf, roundAmount, toServings, unitLabel, unitsFor, type UnitId } from "@/lib/units";
+import {
+  amountServings,
+  amountShown,
+  measureFromLabel,
+  measureOf,
+  roundAmount,
+  switchUnit,
+  typeAmount,
+  unitLabel,
+  unitsFor,
+  type Amount,
+  type UnitId,
+} from "@/lib/units";
 
 async function api<T>(query: string): Promise<T> {
   const res = await fetch(`/api/food?${query}`);
@@ -56,7 +71,8 @@ export function FoodList({ foods, onPick }: { foods: FoodDraft[]; onPick: (f: Fo
  * corrected stay corrected. Skipped when the serving differs, as the numbers would too.
  */
 function preferSaved(found: FoodDraft, mine: Food[]): FoodDraft {
-  const saved = found.barcode ? mine.find((f) => f.barcode === found.barcode) : undefined;
+  const code = found.barcode ? canonicalBarcode(found.barcode) : null;
+  const saved = code ? mine.find((f) => f.barcode && canonicalBarcode(f.barcode) === code) : undefined;
   if (!saved || saved.serving_label !== found.serving_label) return found;
   // Copies saved before nutrients were tracked have none; the listing may.
   return Object.keys(saved.nutrients ?? {}).length ? saved : { ...saved, nutrients: found.nutrients };
@@ -75,9 +91,12 @@ export function SearchTab({ onPick }: { onPick: (f: FoodDraft) => void }) {
   });
 
   const needle = text.trim().toLowerCase();
-  const myMatches = (mine.data ?? []).filter(
-    (f) => !needle || f.name.toLowerCase().includes(needle) || f.brand?.toLowerCase().includes(needle),
-  );
+  const wanted = words(needle);
+  const myMatches = (mine.data ?? []).filter((f) => {
+    if (!needle || f.name.toLowerCase().includes(needle) || f.brand?.toLowerCase().includes(needle)) return true;
+    const has = words(`${f.name} ${f.brand ?? ""}`);
+    return wanted.length > 0 && wanted.every((w) => hasWord(has, w));
+  });
 
   return (
     <div className="space-y-6">
@@ -107,11 +126,9 @@ export function SearchTab({ onPick }: { onPick: (f: FoodDraft) => void }) {
       {submitted ? (
         <section aria-live="polite">
           <h2 className="mb-2 text-lg font-bold">Results for “{submitted}”</h2>
-          {remote.isLoading ? (
-            <SkeletonRows rows={4} />
-          ) : remote.error ? (
-            <ErrorNote error={remote.error} retry={() => remote.refetch()} />
-          ) : remote.data?.length ? (
+          {remote.data === undefined ? (
+            <NotLoaded queries={[remote]} />
+          ) : remote.data.length ? (
             <FoodList foods={remote.data.map((f) => preferSaved(f, mine.data ?? []))} onPick={onPick} />
           ) : (
             <p className="text-ink-2">No matches with nutrition data. Try fewer words, or add it under New food.</p>
@@ -121,8 +138,8 @@ export function SearchTab({ onPick }: { onPick: (f: FoodDraft) => void }) {
 
       <section>
         <h2 className="mb-2 text-lg font-bold">{needle ? "From your foods" : "Your recent foods"}</h2>
-        {mine.isLoading ? (
-          <SkeletonRows rows={3} />
+        {mine.data === undefined ? (
+          <NotLoaded queries={[mine]} rows={3} />
         ) : myMatches.length ? (
           <FoodList foods={myMatches.slice(0, 30)} onPick={onPick} />
         ) : (
@@ -144,7 +161,9 @@ export function ScanTab({ onPick, onUnknown }: { onPick: (f: FoodDraft) => void;
   const lookup = useMutation({
     mutationFn: async (code: string): Promise<{ code: string; food: FoodDraft | null }> => {
       // A food you have logged before wins: your edits and no network lookup.
-      const saved = unwrap(await supabase.from("foods").select("*").eq("barcode", code).limit(1)) as Food[];
+      const saved = unwrap(
+        await supabase.from("foods").select("*").in("barcode", barcodeForms(code)).order("last_used_at", { ascending: false }).limit(1),
+      ) as Food[];
       if (saved[0]) return { code, food: saved[0] };
       return { code, food: (await api<{ food: FoodDraft | null }>(`barcode=${code}`)).food };
     },
@@ -230,15 +249,15 @@ export function ScanTab({ onPick, onUnknown }: { onPick: (f: FoodDraft) => void;
 type MacroKey = keyof Macros;
 type NutrientText = Partial<Record<NutrientKey, string>>;
 
-const typedNumber = (s: string) => (s.trim() === "" ? 0 : Number(s));
-const isAmount = (s: string) => Number.isFinite(typedNumber(s)) && typedNumber(s) >= 0;
+const orZero = (s: string) => (s.trim() === "" ? 0 : typedNumber(s));
+const isAmount = (s: string) => Number.isFinite(orZero(s)) && orZero(s) >= 0;
 
 /** Blank means "not on the label", which is different from zero, so blanks are left out. */
 const typedNutrients = (t: NutrientText) =>
   Object.fromEntries(
     Object.entries(t)
       .filter(([, x]) => x.trim() !== "")
-      .map(([k, x]) => [k, Number(x)]),
+      .map(([k, x]) => [k, typedNumber(x)]),
   ) as Nutrients;
 
 function MacroInputs({
@@ -268,7 +287,7 @@ function MacroInputs({
               inputMode="decimal"
               required={k === "kcal"}
               value={values[k]}
-              onChange={(e) => onChange(k, e.target.value)}
+              onChange={(e) => onChange(k, numberChars(e.target.value))}
               aria-label={label}
             />
             <span className="mt-1 block text-xs text-ink-2">{label}</span>
@@ -291,7 +310,7 @@ function NutrientInputs({ values, onChange }: { values: NutrientText; onChange: 
             className={`${inputClass} num`}
             inputMode="decimal"
             value={values[d.key] ?? ""}
-            onChange={(e) => onChange({ ...values, [d.key]: e.target.value })}
+            onChange={(e) => onChange({ ...values, [d.key]: numberChars(e.target.value) })}
           />
         </label>
       ))}
@@ -330,10 +349,10 @@ function EditNutrition({
         e.preventDefault();
         if (!valid) return;
         onSave({
-          kcal: typedNumber(macros.kcal),
-          protein: typedNumber(macros.protein),
-          carbs: typedNumber(macros.carbs),
-          fat: typedNumber(macros.fat),
+          kcal: orZero(macros.kcal),
+          protein: orZero(macros.protein),
+          carbs: orZero(macros.carbs),
+          fat: orZero(macros.fat),
           nutrients,
         });
       }}
@@ -362,12 +381,20 @@ function EditNutrition({
   );
 }
 
-export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onCreate: (f: FoodDraft) => void }) {
+export function NewFoodForm({
+  barcode,
+  onDropBarcode,
+  onCreate,
+}: {
+  barcode: string | null;
+  onDropBarcode: () => void;
+  onCreate: (f: FoodDraft) => void;
+}) {
   const [v, setV] = useState({ name: "", brand: "", serving: "1 serving", amount: "", kcal: "", protein: "", carbs: "", fat: "" });
   const [unit, setUnit] = useState<"g" | "ml">("g");
   const [extra, setExtra] = useState<NutrientText>({});
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
-  const n = typedNumber;
+  const n = orZero;
   const numbersOk = [v.kcal, v.protein, v.carbs, v.fat, v.amount, ...Object.values(extra)].every(isAmount);
   // Left blank, the amount is read from the serving size when it names one ("1 cup", "250 ml").
   const fromLabel = measureFromLabel(v.serving);
@@ -381,7 +408,7 @@ export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onC
         if (!valid) return;
         const typed = n(v.amount) > 0 ? { amount: n(v.amount), unit } : fromLabel;
         onCreate({
-          barcode,
+          barcode: barcode && canonicalBarcode(barcode),
           name: v.name.trim(),
           brand: v.brand.trim() || null,
           serving_label: v.serving.trim() || "1 serving",
@@ -398,7 +425,10 @@ export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onC
     >
       {barcode ? (
         <p className="text-sm text-ink-2">
-          Saving for barcode <span className="num font-medium text-ink">{barcode}</span>
+          Saving for barcode <span className="num font-medium text-ink">{barcode}</span>.{" "}
+          <button type="button" className="font-semibold text-ink underline underline-offset-2" onClick={onDropBarcode}>
+            Remove barcode
+          </button>
         </p>
       ) : null}
       <Field label="Name">
@@ -425,7 +455,7 @@ export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onC
               inputMode="decimal"
               aria-label="Amount per serving"
               value={v.amount}
-              onChange={set("amount")}
+              onChange={(e) => setV({ ...v, amount: numberChars(e.target.value) })}
             />
             {/* The wrapper sets the width; inputClass makes the select fill it. */}
             <span className="w-20 shrink-0">
@@ -470,7 +500,9 @@ export function Confirm({
   back,
   onCancel,
   saveFood = true,
+  missing,
   onLogged,
+  onDone,
 }: {
   food: FoodDraft;
   date: string;
@@ -479,7 +511,12 @@ export function Confirm({
   onCancel: () => void;
   /** False for a saved meal, which is logged as one line without becoming a food. */
   saveFood?: boolean;
+  /** For a saved meal: how many of its ingredients don't list each nutrient. */
+  missing?: Partial<Record<NutrientKey, number>>;
+  /** Part of logging, and repeated with it if that is tried again. */
   onLogged?: () => Promise<unknown>;
+  /** Once it is safely logged. */
+  onDone?: () => void;
 }) {
   const router = useRouter();
   const qc = useQueryClient();
@@ -494,19 +531,21 @@ export function Confirm({
   const issues = foodIssues(food);
   // With no real serving, "1 serving" would silently mean 100 g, so ask for the amount instead.
   const per100 = isPer100(food) && !!measure;
-  const [unit, setUnit] = useState<UnitId>(per100 ? measure!.unit : "serving");
-  const [amount, setAmount] = useState(per100 ? "" : "1");
+  const [amount, setAmount] = useState<Amount>(() => {
+    const unit = per100 ? measure!.unit : "serving";
+    return { unit, typed: per100 ? "" : "1", typedIn: unit };
+  });
+  const unit = amount.unit;
+  const shown = amountShown(amount, measure);
   const profile = useProfile().data;
   const goal = profile?.calorie_goal ?? 2000;
   const today = useEntries(date).data;
 
-  const parsed = Number(amount);
-  const valid = amount.trim() !== "" && Number.isFinite(parsed) && parsed > 0;
-  const servings = !valid ? 0 : toServings(parsed, unit, measure);
+  const servings = amountServings(amount, measure);
+  const valid = servings > 0;
   const totalKcal = food.kcal * servings;
-  // Typing grams into the servings box is the easiest way to log 100x too much.
-  const looksLikeWeight = unit === "serving" && !!measure && valid && parsed >= 10;
-  const large = valid && totalKcal >= Math.max(1000, goal * 0.5);
+  const asWeight = unit === "serving" && "typed" in amount && amount.typedIn === "serving" && !!measure && looksLikeWeight(servings);
+  const large = valid && isLarge(totalKcal, goal);
   const adds = scaleNutrients(food.nutrients, servings);
   // Where the day's added sugar ends up if this is logged, against the user's limit.
   const sugarBefore = today ? (sumNutrients(today).total.added_sugar ?? 0) : null;
@@ -527,9 +566,16 @@ export function Confirm({
             .select("id"),
         );
       } else {
-        // Reuse a saved copy of the same barcode instead of saving it twice.
+        // Reuse a saved copy of the same barcode, however it was written then, instead of saving it twice.
         if (food.barcode) {
-          const dupe = unwrap(await supabase.from("foods").select("id").eq("barcode", food.barcode).limit(1)) as { id: string }[];
+          const dupe = unwrap(
+            await supabase
+              .from("foods")
+              .select("id")
+              .in("barcode", barcodeForms(food.barcode))
+              .order("last_used_at", { ascending: false })
+              .limit(1),
+          ) as { id: string }[];
           foodId = dupe[0]?.id ?? null;
           if (foodId && edits) {
             // The saved copy may use another serving size, so the serving goes along with the numbers.
@@ -559,8 +605,9 @@ export function Confirm({
             name: food.name,
             brand: food.brand,
             serving_label: food.serving_label,
-            servings: Math.round(servings * 1000) / 1000,
-            logged_amount: unit === "serving" ? null : Math.round(parsed * 1000) / 1000,
+            servings,
+            // As the user saw it. Servings hold the exact amount.
+            logged_amount: unit === "serving" ? null : typedNumber(shown),
             logged_unit: unit === "serving" ? null : unit,
             kcal: food.kcal,
             protein: food.protein,
@@ -576,6 +623,7 @@ export function Confirm({
     onSuccess: () => {
       // This screen can be come back to, and logging again then is a new entry.
       setIds(newIds());
+      onDone?.();
       qc.invalidateQueries({ queryKey: ["entries", date] });
       qc.invalidateQueries({ queryKey: ["foods"] });
       router.push(back);
@@ -658,6 +706,7 @@ export function Confirm({
         <MoreNutrients
           key={food.name}
           values={adds}
+          missing={missing}
           pinned={["fiber", "added_sugar"]}
           empty="This listing only gives calories, protein, carbs and fat."
           className="rounded-lg bg-surface px-4 py-3"
@@ -683,11 +732,11 @@ export function Confirm({
             className={`${inputClass} num`}
             inputMode="decimal"
             autoFocus
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
+            value={shown}
+            onChange={(e) => setAmount(typeAmount(amount, numberChars(e.target.value)))}
             onFocus={(e) => e.target.select()}
-            placeholder={per100 ? (measure!.unit === "ml" ? "e.g. 355" : "e.g. 50") : undefined}
-            aria-invalid={amount !== "" && !valid}
+            placeholder={per100 ? (unit === "ml" ? "e.g. 355" : unit === "g" ? "e.g. 50" : undefined) : undefined}
+            aria-invalid={shown !== "" && !valid}
           />
         </Field>
         {measure ? (
@@ -695,12 +744,7 @@ export function Confirm({
             <select
               className={inputClass}
               value={unit}
-              onChange={(e) => {
-                const next = e.target.value as UnitId;
-                // Keep the same quantity, shown in the new unit.
-                setAmount(roundAmount(fromServings(valid ? servings : 1, next, measure)));
-                setUnit(next);
-              }}
+              onChange={(e) => setAmount(switchUnit(amount, e.target.value as UnitId, measure))}
             >
               {unitsFor(measure).map((u) => (
                 <option key={u} value={u}>
@@ -714,31 +758,22 @@ export function Confirm({
         )}
       </div>
 
-      {looksLikeWeight || large || sugarOver ? (
+      {asWeight || large || sugarOver ? (
         <ul className="space-y-2">
-          {looksLikeWeight ? (
-            <Note tone="warn">
-              That&apos;s {num(parsed)} servings of {food.serving_label}.{" "}
-              <button
-                type="button"
-                className="font-semibold text-ink underline underline-offset-2"
-                onClick={() => setUnit(measure!.unit)}
-              >
-                Did you mean {num(parsed)} {unitLabel(measure!.unit)}?
-              </button>
-            </Note>
+          {asWeight ? (
+            <WeightNote
+              typed={servings}
+              label={food.serving_label}
+              unit={measure!.unit}
+              onSwitch={() => setAmount({ unit: measure!.unit, typed: shown, typedIn: measure!.unit })}
+            />
           ) : null}
           {sugarOver ? (
             <Note tone="warn">
               This takes your added sugar to {num(sugarAfter!)} g today, over your {profile!.added_sugar_goal} g limit.
             </Note>
           ) : null}
-          {large ? (
-            <Note tone="warn">
-              That&apos;s {Math.round(totalKcal).toLocaleString()} kcal, {totalKcal >= goal ? "more than your whole day" : "over half your day"}. Check the
-              amount and unit before logging.
-            </Note>
-          ) : null}
+          {large ? <LargeNote kcal={totalKcal} goal={goal} before="logging" /> : null}
         </ul>
       ) : null}
 
@@ -761,15 +796,5 @@ export function Confirm({
         </Button>
       </div>
     </form>
-  );
-}
-
-function Note({ tone, children }: { tone: "info" | "warn"; children: React.ReactNode }) {
-  const Icon = tone === "warn" ? TriangleAlert : Info;
-  return (
-    <li className="anim-in flex gap-2.5 rounded-lg bg-surface px-4 py-3 text-sm text-ink-2">
-      <Icon size={17} aria-hidden className={`mt-0.5 shrink-0 ${tone === "warn" ? "text-warn" : "text-ink-3"}`} />
-      <span>{children}</span>
-    </li>
   );
 }
