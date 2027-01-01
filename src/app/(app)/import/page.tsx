@@ -5,10 +5,11 @@ import { ArrowLeft, Check, EllipsisVertical } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/components/providers";
 import { Button, ErrorNote, Field, LinkButton, NotLoaded, inputClass } from "@/components/ui";
-import { monthDay, numberChars, repRange, shortDate, typedNumber } from "@/lib/format";
+import { monthDay, num, numberChars, repRange, shortDate, typedNumber } from "@/lib/format";
 import { useToday } from "@/lib/hooks";
-import { chooseImport, leftBehind, openSheet, saveImport, startImports, updateImport, useImport, type ImportJob } from "@/lib/import-job";
-import { dateSpan, defaultStart, fetchExisting, isDate, likelyLastWeek, planImport, type LeftOut } from "@/lib/run-import";
+import { chooseImport, unsettled, openSheet, saveImport, startImports, updateImport, useImport, type ImportJob } from "@/lib/import-job";
+import { fetchExisting } from "@/lib/import-writes";
+import { dateSpan, defaultStart, isDate, likelyLastWeek, planImport, type LeftOut } from "@/lib/run-import";
 import { analyze, parseCell, parsePasted, parseTarget, readSheet, WEEK_COL, weekdayOf, type Role, type Sheet, type Target, type Unit } from "@/lib/sheet-import";
 
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -34,7 +35,7 @@ export default function ImportPage() {
 
       {job.leftover && job.phase !== "failed" ? (
         <p role="status" className="mb-5 rounded-md bg-surface-2 px-3.5 py-3 text-sm text-ink-2">
-          An earlier import didn&apos;t finish, so what it had saved is being cleared.{job.leftover === "waiting" ? " It will keep trying." : ""}
+          An earlier import was cut off. What it had saved is being sorted out.
         </p>
       ) : null}
 
@@ -240,8 +241,8 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
     staleTime: 0,
     queryFn: async () => {
       const rows = await fetchExisting(span!.from, span!.to);
-      // What a failed try left behind is being cleared, so it is not a logged workout.
-      const left = leftBehind();
+      // What a try that was cut off saved is being sorted out, so it is not a logged workout.
+      const left = unsettled();
       return rows.filter((w) => !left.includes(w.id));
     },
   });
@@ -284,6 +285,8 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
     return c >= WEEK_COL && !!parseTarget(sheet.cells[r][c]);
   });
 
+  const someKg = sheet.cells.some((row, r) => exerciseOf.has(r) && (/\(\s*kgs?\s*\)/i.test(row[0]) || row.slice(WEEK_COL).some((c) => /\d\s*kg/i.test(c))));
+
   const problems = [
     a.unnamed.length ? `${a.unnamed.length === 1 ? "A row needs" : `${a.unnamed.length} rows need`} a name. ${a.unnamed.length === 1 ? "It is" : "They are"} outlined in red above.` : null,
     a.orphans.length
@@ -315,7 +318,7 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
             {" "}
             <b className="text-bad">{many(badCount, "cell")} could not be read</b> and {badCount === 1 ? "is" : "are"} outlined in red. Write sets like 35 x 12. Sets left
             in red are skipped.
-            {looksLikePlan ? " Something like 3 x 10 could be a weight or a plan for 3 sets, so it is red too. If it is a weight, write 3 lb x 10." : ""}
+            {looksLikePlan ? ` Something like 3 x 10 could be a weight or a plan for 3 sets, so it is red too. If it is a weight, write 3 ${sheet.unit} x 10.` : ""}
           </>
         ) : null}
       </p>
@@ -323,6 +326,7 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
         If a row was read as the wrong thing, change it with the ⋮ beside it. Grey rows are left out.
         {sheet.droppedCols.length ? ` Columns not brought in: ${sheet.droppedCols.join(", ")}.` : ""}
       </p>
+      {sheet.unsure ? <p className="mt-2 rounded-md bg-surface-2 px-3.5 py-3 text-sm">{sheet.unsure}</p> : null}
       {job.source === "screenshot" ? (
         <p className="mt-2 text-sm text-ink-2">
           Check the numbers against your sheet before importing. Decimal points are the most common miss: 27.5 can come
@@ -344,6 +348,17 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
           <option value="kg">Kilograms (kg)</option>
         </select>
       </Field>
+
+      {sheet.unit === "kg" ? (
+        <p className="mt-3 text-sm">
+          <b>Read as kilograms</b>
+          {sheet.unitSaid ? ", as your sheet says" : ""}. What is saved, in pounds, is under each number.
+        </p>
+      ) : someKg ? (
+        <p className="mt-3 rounded-md bg-surface-2 px-3.5 py-3 text-sm">
+          <b>Parts of this sheet mention kg.</b> Weights with no unit of their own are read as pounds. If they are kilograms, choose that above.
+        </p>
+      ) : null}
 
       <div className="-mx-4 mt-4 overflow-x-auto px-4 md:mx-0 md:px-0">
         <table className="border-separate border-spacing-0 text-sm">
@@ -449,7 +464,10 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
                   {sheet.weeks.map((_, w) => {
                     const cell = row[WEEK_COL + w];
                     const unreadable = a.unreadable.has(`${r}:${WEEK_COL + w}`);
-                    const injury = parseCell(cell, plateLb, sheet.unit).kind === "injury";
+                    const read = parseCell(cell, plateLb, sheet.unit, target ?? own?.target);
+                    const injury = read.kind === "injury";
+                    // A weight turned into pounds is shown where it was typed.
+                    const converted = !unreadable && read.kind === "sets" && (/kg/i.test(cell) || (sheet.unit === "kg" && /\d/.test(cell)));
                     return (
                       <td key={w} className={`px-1 py-0.5 align-top ${w < weeks ? "" : "opacity-50"}`}>
                         <input
@@ -461,6 +479,7 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
                           value={cell}
                           onChange={(e) => edit(r, WEEK_COL + w, e.target.value)}
                         />
+                        {converted ? <span className="num block px-2 pt-0.5 text-xs text-ink-3">{read.sets.map((s) => num(s.weight)).join(", ")} lb</span> : null}
                       </td>
                     );
                   })}
@@ -480,7 +499,7 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
             label={dated ? `Date for the ${sheet.weeks[0].label} column` : `Date of the first day of ${weekName(0)}`}
             hint={
               dated
-                ? "Read from your headings. Changing it moves every date by the same amount."
+                ? `Read from your headings${sheet.yearGuessed ? ", which give no year, so check that it is right" : ""}. Changing it moves every date by the same amount.`
                 : training.some((d) => weekdayOf(d.name) != null)
                   ? "Days named after a weekday land on that weekday. Every date is shown in the table."
                   : `Each day in the split lands on the next date, and each week ${Math.max(7, a.days.length)} days later. Every date is shown in the table.`

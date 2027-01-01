@@ -1,11 +1,12 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
-import { runImport, undoImport, type ImportPlan, type RunOptions, type Undo } from "./run-import";
+import { runImport, settleLeftover, type ImportRecord, type Journal, type RunOptions } from "./import-writes";
+import type { ImportPlan } from "./run-import";
 import type { Sheet } from "./sheet-import";
 import { supabase } from "./supabase";
 
 // The import being prepared or saved. It lives here and not in the page, so leaving the page does not
-// lose it, and what has to be taken back if it fails is kept on the device, so a reload doesn't either.
+// lose it, and a record of what it writes is kept on the device, so one that is cut off can be sorted out.
 
 /** What was chosen on the review screen. Null means nothing chosen, so the default follows the sheet. */
 export type Choices = {
@@ -25,24 +26,26 @@ export type ImportJob = {
   phase: "editing" | "running" | "failed" | "done";
   error: string | null;
   done: { workouts: number; sets: number } | null;
-  /** Something a failed import saved that is still to be taken back. */
-  leftover: "clearing" | "waiting" | null;
+  /** An import that was cut off is still to be finished or taken back. */
+  leftover: boolean;
 };
 
 const CHOICES: Choices = { name: "Imported split", weeks: 0, startDate: null, plate: "45", makeActive: null };
-const EMPTY: ImportJob = { text: "", source: "paste", sheet: null, choices: CHOICES, phase: "editing", error: null, done: null, leftover: null };
+const EMPTY: ImportJob = { text: "", source: "paste", sheet: null, choices: CHOICES, phase: "editing", error: null, done: null, leftover: false };
 const RETRY_MS = 15_000;
+/** After this many tries it is left for the next time the app is opened or signal comes back. */
+const MAX_TRIES = 5;
 
 let owner: string | null = null;
 let client: QueryClient | null = null;
 let job = EMPTY;
-/** Ids for the rows of this import, the same on every try until it succeeds. */
-let ids = new Map<string, string>();
 let working: Promise<unknown> = Promise.resolve();
 let timer: ReturnType<typeof setTimeout> | undefined;
+let tries = 0;
+let settling = false;
 let listening = false;
 /** Stands in for the device's storage when that is blocked or full. */
-const memory = new Map<string, Undo | null>();
+const memory = new Map<string, ImportRecord | null>();
 const listeners = new Set<() => void>();
 
 export function updateImport(patch: Partial<ImportJob>) {
@@ -59,22 +62,23 @@ export function openSheet(user: string | undefined, sheet: Sheet, weeks: number)
 
 const storageKey = (user: string) => `jub-import-${user}`;
 
-function readUndo(user: string): Undo | null {
+function readRecord(user: string): ImportRecord | null {
   if (memory.has(user)) return memory.get(user)!;
   try {
-    return JSON.parse(localStorage.getItem(storageKey(user)) ?? "null") as Undo | null;
+    const record = JSON.parse(localStorage.getItem(storageKey(user)) ?? "null") as ImportRecord | null;
+    return record?.version === 2 ? record : null;
   } catch {
     return null;
   }
 }
 
-function writeUndo(user: string, undo: Undo | null) {
+function writeRecord(user: string, record: ImportRecord | null) {
   try {
-    if (undo) localStorage.setItem(storageKey(user), JSON.stringify(undo));
+    if (record) localStorage.setItem(storageKey(user), JSON.stringify(record));
     else localStorage.removeItem(storageKey(user));
     memory.delete(user);
   } catch {
-    memory.set(user, undo);
+    memory.set(user, record);
   }
 }
 
@@ -84,8 +88,14 @@ const sameUser = (user: string) => {
   if (owner !== user) throw new Error("You were signed out");
 };
 
-/** Ids of workouts that a failed import left behind. They are about to go, so they don't count as logged. */
-export const leftBehind = () => (owner ? (readUndo(owner)?.sessionIds ?? []) : []);
+const journalOf = (user: string): Journal => ({
+  read: () => readRecord(user),
+  write: (record) => writeRecord(user, record),
+  sameUser: () => sameUser(user),
+});
+
+/** Ids of workouts from an import that was cut off. That is about to be sorted out, so they don't count as logged. */
+export const unsettled = () => (owner ? (readRecord(owner)?.workouts.map((w) => w.id) ?? []) : []);
 
 /** Runs one thing at a time, across tabs too: a second tab must not clear up an import still running in the first. */
 function alone(work: () => Promise<void>): Promise<void> {
@@ -100,43 +110,64 @@ function alone(work: () => Promise<void>): Promise<void> {
   return next;
 }
 
-/** Takes back what an import that didn't finish has saved, and keeps trying until it has. */
-function clearLeftover() {
+const countsOf = (record: ImportRecord) => ({ workouts: record.workouts.length, sets: record.workouts.reduce((n, w) => n + w.sets.length, 0) });
+
+/** Brings an import that was cut off to an end, trying a few times if there is no answer. */
+function settle() {
   const user = owner;
   clearTimeout(timer);
-  if (!user || job.phase === "running" || job.leftover === "clearing") return;
-  if (!readUndo(user)) {
-    if (job.leftover) updateImport({ leftover: null });
+  if (!user || job.phase === "running" || settling) return;
+  if (!readRecord(user)) {
+    if (job.leftover) updateImport({ leftover: false });
     return;
   }
-  updateImport({ leftover: "clearing" });
+  settling = true;
+  updateImport({ leftover: true });
+  let result: Awaited<ReturnType<typeof settleLeftover>> = null;
+  const counts = countsOf(readRecord(user)!);
   alone(async () => {
-    const undo = readUndo(user);
-    sameUser(user);
-    if (undo) await undoImport(undo);
-    writeUndo(user, null);
-  }).then(
-    () => {
-      if (owner !== user) return;
-      const failed = job.phase === "failed" ? { error: "The last try didn't finish. What it had saved has been cleared, so you can try again." } : {};
-      updateImport({ leftover: null, ...failed });
-      client?.invalidateQueries();
-    },
-    (e: Error) => {
-      if (owner !== user) return;
-      // Another tab may simply not be done with it yet.
-      updateImport({ leftover: e.message === BUSY ? null : "waiting" });
-      timer = setTimeout(clearLeftover, RETRY_MS);
-    },
-  );
+    result = await settleLeftover(journalOf(user));
+  })
+    .then(
+      () => {
+        if (owner !== user) return;
+        tries = 0;
+        const outcome: Partial<ImportJob> =
+          job.phase !== "failed"
+            ? {}
+            : result === "done"
+              ? { ...EMPTY, source: job.source, phase: "done", done: counts }
+              : {
+                  error:
+                    result === "kept"
+                      ? "The last try didn't finish. What it had saved has been cleared, apart from workouts you have changed since."
+                      : "The last try didn't finish. What it had saved has been cleared, so you can try again.",
+                };
+        updateImport({ leftover: false, ...outcome });
+        client?.invalidateQueries();
+      },
+      (e: Error) => {
+        if (owner !== user) return;
+        // Another tab may simply not be done with it yet.
+        if (e.message === BUSY) updateImport({ leftover: false });
+        if (++tries < MAX_TRIES) timer = setTimeout(settle, RETRY_MS);
+      },
+    )
+    .finally(() => {
+      settling = false;
+    });
 }
 
-/** Takes up the import of whoever is signed in, and clears up after one that was cut off. */
+const settleNow = () => {
+  tries = 0;
+  settle();
+};
+
+/** Takes up the import of whoever is signed in, and sorts out one that was cut off. */
 export function startImports(user: string, qc: QueryClient) {
   client = qc;
   if (owner !== user) {
     owner = user;
-    ids = new Map();
     updateImport(EMPTY);
   }
   if (!listening) {
@@ -145,13 +176,12 @@ export function startImports(user: string, qc: QueryClient) {
     supabase.auth.onAuthStateChange((_event, session) => {
       if (!owner || session?.user.id === owner) return;
       owner = null;
-      ids = new Map();
       clearTimeout(timer);
       updateImport(EMPTY);
     });
-    window.addEventListener("online", clearLeftover);
+    window.addEventListener("online", settleNow);
   }
-  clearLeftover();
+  settleNow();
 }
 
 /** Saves the sheet as shown. Carries on if the page is left, and never retries by itself. */
@@ -159,20 +189,26 @@ export function saveImport(sheet: Sheet, opts: RunOptions, shown: ImportPlan) {
   const user = owner;
   if (!user || job.phase === "running") return;
   clearTimeout(timer);
+  let done = { workouts: shown.sessions.length, sets: shown.setCount };
+  const before = job.phase === "failed" ? readRecord(user) : null;
   updateImport({ phase: "running", error: null });
-  const journal = { read: () => readUndo(user), write: (undo: Undo | null) => writeUndo(user, undo), sameUser: () => sameUser(user) };
-  alone(() => runImport(sheet, opts, shown, ids, journal))
+  alone(async () => {
+    if ((await runImport(sheet, opts, shown, journalOf(user))) === "done") return;
+    // Pressing Import again after a try that had gone through after all. There is nothing more to do.
+    if (!before) throw new Error("An earlier import has just been finished, so your log has changed. Look over the numbers, then press Import again.");
+    done = countsOf(before);
+  })
     .then(
       () => {
         if (owner !== user) return;
-        ids = new Map();
-        updateImport({ ...EMPTY, source: job.source, phase: "done", done: { workouts: shown.sessions.length, sets: shown.setCount } });
+        updateImport({ ...EMPTY, source: job.source, phase: "done", done });
       },
       (e: unknown) => {
         if (owner !== user) return;
-        const left = !!readUndo(user);
-        updateImport({ phase: "failed", error: e instanceof Error ? e.message : String(e), leftover: left ? "waiting" : null });
-        if (left) timer = setTimeout(clearLeftover, RETRY_MS);
+        const left = !!readRecord(user);
+        updateImport({ phase: "failed", error: e instanceof Error ? e.message : String(e), leftover: left });
+        tries = 0;
+        if (left) timer = setTimeout(settle, RETRY_MS);
       },
     )
     // A failed import may still have changed something, so every screen reloads either way.
