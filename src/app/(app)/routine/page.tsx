@@ -8,6 +8,7 @@ import { Refused, UndoToast, type Toast } from "@/components/undo-toast";
 import { parseYmd, shortDate, ymd } from "@/lib/format";
 import { useExercises, useRecentSessions, useRoutines, useToday } from "@/lib/hooks";
 import { dayOneDate, linesUp, currentStart, scheduleOf } from "@/lib/schedule";
+import { QUEUE, addEdit, dropEdit, holdPage, isWaiting, useWaitingEdits, type Edit, type Patch, type WaitingEdit } from "@/lib/split-edits";
 import { supabase, unwrap } from "@/lib/supabase";
 import type { Exercise, Routine, RoutineDay, RoutineDayExercise } from "@/lib/types";
 
@@ -22,25 +23,13 @@ const smallInput =
   "num h-10 rounded-md border border-transparent bg-surface-2 px-2 text-center text-[1rem] font-semibold " +
   "hover:bg-surface-3 focus:border-ink focus:outline-none";
 
-// Every write to a split waits its turn, so each one starts from what the last one left behind.
-const QUEUE = { mutationKey: ["split-edit"], scope: { id: "split-edit" } };
-
-/** Changes a list of splits the way an edit will, to show it before it is saved. */
-type Patch = (splits: Routine[]) => Routine[];
-
-type Edit = {
-  /** Names the thing being changed. Saving it clears an earlier failure to save the same thing. */
-  key: string;
-  /** What to say if it fails, such as "Couldn't rename Push." */
-  failed: string | (() => string);
-  fn: () => Promise<unknown>;
-  /** Left out when the change can only be shown once it is saved. */
-  patch?: Patch;
-  /** It also changes which day past workouts belong to. */
-  sessions?: boolean;
-};
-
 type Failure = { key: string; message: string };
+
+/** The thing an edit was about is not in the database, so it changed nothing. */
+class Gone extends Refused {}
+const mustChange = (rows: unknown) => {
+  if (!(rows as unknown[]).length) throw new Gone();
+};
 
 const changeSplit = (id: string, f: (r: Routine) => Routine): Patch => (splits) => splits.map((r) => (r.id === id ? f(r) : r));
 
@@ -84,9 +73,19 @@ export default function RoutinePage() {
   const [creating, setCreating] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
   const closeToast = useCallback(() => setToast(null), []);
-  // Edits still being saved. They are laid over the stored split, so the page answers at once
-  // and a failed edit drops back to what is stored.
-  const [edits, setEdits] = useState<(Edit & { id: string })[]>([]);
+  // Laid over the stored split by useRoutines, so the page answers at once and a failed edit
+  // drops back to what is stored.
+  const edits = useWaitingEdits();
+  const anyWaiting = edits.length > 0;
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!anyWaiting) return;
+    const timer = setTimeout(() => setSlow(true), 1000);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [anyWaiting]);
   // Kept outside the page, so an edit that fails after leaving it is still reported on coming back.
   const { data: failures } = useQuery<Failure[]>({ queryKey: ["split-failures"], enabled: false, initialData: [], gcTime: Infinity });
   const setFailures = (change: (now: Failure[]) => Failure[]) =>
@@ -107,8 +106,13 @@ export default function RoutinePage() {
   const edit = useMutation({
     ...QUEUE,
     retry,
-    mutationFn: (e: Edit & { id: string }) => e.fn(),
+    mutationFn: async (e: WaitingEdit) => {
+      // Its person has signed out since.
+      if (!isWaiting(e.id)) throw new Refused();
+      await e.fn();
+    },
     onSuccess: async (_, e) => {
+      if (!isWaiting(e.id)) return;
       if (e.patch) {
         // A refresh already on its way may have read the split before this edit.
         await qc.cancelQueries({ queryKey: ["routines"] });
@@ -116,14 +120,20 @@ export default function RoutinePage() {
       }
       setFailures((f) => f.filter((x) => x.key !== e.key));
     },
-    onError: (error, e) =>
-      setFailures((f) => [
-        ...f.filter((x) => x.key !== e.key),
-        { key: e.key, message: error instanceof Refused ? error.message : `${typeof e.failed === "string" ? e.failed : e.failed()} Check your connection and try again.` },
-      ]),
+    onError: (error, e) => {
+      if (!isWaiting(e.id)) return;
+      const failed = typeof e.failed === "string" ? e.failed : e.failed();
+      const message =
+        error instanceof Gone
+          ? `${failed} It isn't on your split any more.`
+          : error instanceof Refused
+            ? error.message
+            : `${failed} Check your connection and try again.`;
+      setFailures((f) => [...f.filter((x) => x.key !== e.key), { key: e.key, message }]);
+    },
     onSettled: (_, __, e) => {
       // After the stored split has been updated on screen, so the old value never flashes up.
-      notifyManager.schedule(() => setEdits((all) => all.filter((x) => x.id !== e.id)));
+      notifyManager.schedule(() => dropEdit(e.id));
       // Not waited for: a slow refresh would hold up the next edit.
       void refresh(e.sessions);
     },
@@ -132,8 +142,9 @@ export default function RoutinePage() {
 
   const run: Run = (e) => {
     const waiting = { ...e, id: crypto.randomUUID() };
-    setEdits((all) => [...all, waiting]);
+    addEdit(waiting);
     edit.mutate(waiting);
+    holdPage(qc);
   };
   const notify: Notify = (message, restore) =>
     setToast({
@@ -143,7 +154,9 @@ export default function RoutinePage() {
         restore &&
         (async () => {
           try {
-            await undo.mutateAsync(restore);
+            const restored = undo.mutateAsync(restore);
+            holdPage(qc);
+            await restored;
           } catch (e) {
             void refresh(true);
             throw e;
@@ -165,7 +178,13 @@ export default function RoutinePage() {
   // Only an empty list that really arrived means there is no split yet.
   if (!routines.data) return <>{header}<NotLoaded queries={[routines]} rows={5} /></>;
 
-  const all = edits.reduce((splits, e) => (e.patch ? e.patch(splits) : splits), routines.data);
+  const all = routines.data;
+  // Exercises go by the name on the split, which knows about ones just added or renamed.
+  const named = new Map(all.flatMap((r) => r.routine_days.flatMap((d) => d.routine_day_exercises.map((x) => [x.exercise_id, x.exercises] as const))));
+  const library = [
+    ...(exercises.data ?? []).map((e) => named.get(e.id) ?? e),
+    ...[...named.values()].filter((e) => !exercises.data?.some((x) => x.id === e.id)),
+  ];
   // The one Workout follows.
   const inUse = all.find((r) => r.is_active);
   const routine = all.find((r) => r.id === selected) ?? inUse ?? all[0];
@@ -174,8 +193,16 @@ export default function RoutinePage() {
       toast={toast}
       onClose={closeToast}
       failures={failures}
-      onDismiss={(key) => setFailures((f) => f.filter((x) => x.key !== key))}
-      note={!online && edits.length ? "You're offline. Keep this page open and your changes will save once you have signal." : undefined}
+      onDismiss={(key) => setFailures((f) => (key ? f.filter((x) => x.key !== key) : []))}
+      note={
+        !anyWaiting
+          ? undefined
+          : !online
+            ? "You're offline. Keep jub open and your changes will save once you have signal."
+            : slow
+              ? "Saving your changes…"
+              : undefined
+      }
     />
   );
 
@@ -232,7 +259,7 @@ export default function RoutinePage() {
         key={routine.id}
         routine={routine}
         inUse={routine.id === inUse?.id}
-        library={exercises.data ?? []}
+        library={library}
         saving={(key) => edits.some((e) => e.key === key)}
         run={run}
         notify={notify}
@@ -310,6 +337,7 @@ function NewRoutine({
   // Chosen once, so trying again after a dropped connection doesn't make a second split.
   const [ids] = useState(() => ({ routine: crypto.randomUUID(), days: TEMPLATES[0].days.concat("", "", "").map(() => crypto.randomUUID()) }));
   const tries = useRef(0);
+  const qc = useQueryClient();
 
   const create = useMutation({
     ...QUEUE,
@@ -344,6 +372,7 @@ function NewRoutine({
         e.preventDefault();
         tries.current += 1;
         create.mutate();
+        holdPage(qc);
       }}
     >
       <p className="text-ink-2">Pick a starting shape. You can rename, add, remove and reorder days afterwards.</p>
@@ -491,7 +520,7 @@ function RoutineEditor({
       key: `name:${routine.id}`,
       failed: `Couldn't rename ${routine.name}.`,
       patch: changeSplit(routine.id, (r) => ({ ...r, name: next })),
-      fn: async () => unwrap(await supabase.from("routines").update({ name: next }).eq("id", routine.id).select("id")),
+      fn: async () => mustChange(unwrap(await supabase.from("routines").update({ name: next }).eq("id", routine.id).select("id"))),
     });
   };
 
@@ -641,12 +670,13 @@ function StartDate({ routine, inUse, run }: { routine: Routine; inUse: boolean; 
   const save = (starts_on: string | null) => {
     clearTimeout(timer.current);
     setDraft(null);
-    const patch = { starts_on, starts_on_set_at: starts_on ? new Date().toISOString() : null };
+    // Noted when clearing too, as the days before that fell on other dates than they will now.
+    const patch = { starts_on, starts_on_set_at: new Date().toISOString() };
     run({
       key: `start:${routine.id}`,
       failed: starts_on ? "Couldn't save the start date." : "Couldn't clear the start date.",
       patch: changeSplit(routine.id, (r) => ({ ...r, ...patch })),
-      fn: async () => unwrap(await supabase.from("routines").update(patch).eq("id", routine.id).select("id")),
+      fn: async () => mustChange(unwrap(await supabase.from("routines").update(patch).eq("id", routine.id).select("id"))),
     });
   };
 
@@ -661,10 +691,13 @@ function StartDate({ routine, inUse, run }: { routine: Routine; inUse: boolean; 
   };
 
   const schedule = inUse && recent.data ? scheduleOf(routine, recent.data, today) : null;
-  const now = schedule ? days.find((d) => schedule.dates.get(d.id) === today) : null;
+  const onSplit = (s: { routine_day_id: string | null }) => days.some((d) => d.id === s.routine_day_id);
+  // With today trained, whichever day it was, what comes next is what there is to say.
+  const doneToday = recent.data?.some((s) => s.session_date === today && s.completed_at && onSplit(s));
+  const now = schedule && !doneToday ? days.find((d) => schedule.dates.get(d.id) === today) : null;
   const next = schedule ? days.find((d) => d.id === schedule.nextId) : null;
   const weekday = (date: string) => parseYmd(date).toLocaleDateString(undefined, { weekday: "long" });
-  const trained = recent.data?.some((s) => days.some((d) => d.id === s.routine_day_id));
+  const trained = recent.data?.some(onSplit);
 
   return (
     <div>
@@ -764,8 +797,8 @@ function DayEditor({
     if (same) return setRepeat(same);
     setAdding("");
     const id = crypto.randomUUID();
-    const fresh: Exercise = { id: crypto.randomUUID(), name: wanted };
-    const shown = library.find((e) => sameName(e.name, wanted)) ?? fresh;
+    // Reuse the exercise with this name so push day and upper day share history.
+    const shown: Exercise = library.find((e) => sameName(e.name, wanted)) ?? { id: crypto.randomUUID(), name: wanted };
     const row = { id, routine_day_id: day.id, target_sets: 2, rep_min: 8, rep_max: 12, to_failure: false };
     run({
       key: `add:${id}`,
@@ -776,11 +809,12 @@ function DayEditor({
           : [...slots, { ...row, exercise_id: shown.id, position: lastPosition(slots) + 1, exercises: shown }],
       ),
       fn: async () => {
-        // Reuse the library exercise with this name so push day and upper day share history.
-        const ex =
-          (await findExercise(wanted)) ??
-          (unwrap(await supabase.from("exercises").upsert(fresh, { onConflict: "id" }).select("id,name").single()) as Exercise);
-        const others = (await storedSlots(day.id)).filter((x) => x.id !== id);
+        const [found, slots] = await Promise.all([findExercise(wanted), storedSlots(day.id)]);
+        const ex = found ?? shown;
+        if (!found) {
+          unwrap(await supabase.from("exercises").upsert(shown, { onConflict: "id", ignoreDuplicates: true }).select("id"));
+        }
+        const others = slots.filter((x) => x.id !== id);
         checkNotOnDay(others, ex.id, id);
         await saveSlots([{ ...row, exercise_id: ex.id, position: lastPosition(others) + 1 }]);
       },
@@ -805,7 +839,7 @@ function DayEditor({
       key: `name:${day.id}`,
       failed: `Couldn't rename ${day.name}.`,
       patch: changeDay(day.id, (d) => ({ ...d, name: next })),
-      fn: async () => unwrap(await supabase.from("routine_days").update({ name: next }).eq("id", day.id).select("id")),
+      fn: async () => mustChange(unwrap(await supabase.from("routine_days").update({ name: next }).eq("id", day.id).select("id"))),
     });
   };
 
@@ -986,7 +1020,7 @@ function ExerciseEditor({
         patch: changeSlot(item, { exercise_id: existing.id, exercises: existing }),
         fn: async () => {
           checkNotOnDay(await storedSlots(item.routine_day_id), existing.id, item.id);
-          unwrap(await supabase.from("routine_day_exercises").update({ exercise_id: existing.id }).eq("id", item.id).select("id"));
+          mustChange(unwrap(await supabase.from("routine_day_exercises").update({ exercise_id: existing.id }).eq("id", item.id).select("id")));
         },
       });
     }
@@ -1004,12 +1038,15 @@ function ExerciseEditor({
           })),
         })),
       fn: async () => {
-        const taken = await findExercise(wanted);
-        if (taken && taken.id !== item.exercise_id) {
+        // By what is stored on this day, as an exercise just added may have turned out to exist already.
+        const [taken, slots] = await Promise.all([findExercise(wanted), storedSlots(item.routine_day_id)]);
+        const id = slots.find((x) => x.id === item.id)?.exercise_id;
+        if (!id) throw new Gone();
+        if (taken && taken.id !== id) {
           throw new Refused(`You already have an exercise called ${taken.name}. Try again to switch to it.`);
         }
-        unwrap(await supabase.from("exercises").update({ name: wanted }).eq("id", item.exercise_id).select("id"));
-        qc.setQueryData<Exercise[]>(["exercises"], (all) => all?.map((e) => (e.id === item.exercise_id ? { ...e, name: wanted } : e)));
+        mustChange(unwrap(await supabase.from("exercises").update({ name: wanted }).eq("id", id).select("id")));
+        qc.setQueryData<Exercise[]>(["exercises"], (all) => all?.map((e) => (e.id === id ? { ...e, name: wanted } : e)));
       },
     });
   }
@@ -1050,14 +1087,14 @@ function ExerciseEditor({
       key: `${"to_failure" in patch ? "failure" : "target"}:${item.id}`,
       failed: `Couldn't save the change to ${name} on ${dayName}.`,
       patch: changeSlot(item, patch),
-      fn: async () => unwrap(await supabase.from("routine_day_exercises").update(patch).eq("id", item.id).select("id")),
+      fn: async () => mustChange(unwrap(await supabase.from("routine_day_exercises").update(patch).eq("id", item.id).select("id"))),
     });
 
   function commit() {
     const s = Math.min(20, Math.max(1, Math.round(Number(shown.sets)) || item.target_sets));
-    const lo = Math.max(1, Math.round(Number(shown.min)) || item.rep_min);
+    const lo = Math.min(999, Math.max(1, Math.round(Number(shown.min)) || item.rep_min));
     const hiRaw = shown.max.trim() === "" ? null : Math.round(Number(shown.max));
-    const hi = hiRaw == null || !Number.isFinite(hiRaw) ? null : Math.max(lo, hiRaw);
+    const hi = hiRaw == null || !Number.isFinite(hiRaw) ? null : Math.min(999, Math.max(lo, hiRaw));
     setSets(null);
     setMin(null);
     setMax(null);
@@ -1067,7 +1104,7 @@ function ExerciseEditor({
   }
 
   const digits = (set: (v: string) => void) => (e: React.ChangeEvent<HTMLInputElement>) =>
-    set(e.target.value.replace(/\D/g, ""));
+    set(e.target.value.replace(/\D/g, "").slice(0, 3));
 
   return (
     <li className="px-4 py-3">
