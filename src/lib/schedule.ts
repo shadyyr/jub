@@ -115,6 +115,23 @@ export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: st
   };
 }
 
+/** The date the first day of the split falls on, this time round, counting a workout in progress as done. */
+export function dayOneDate(routine: Routine, recent: WorkoutSession[], today: string): string {
+  // One still open from before midnight is shown as today's, which would put its weekday out by one.
+  const done = recent.map((s) => (s.completed_at ? s : { ...s, completed_at: s.started_at }));
+  return scheduleOf(routine, done, today).passFrom;
+}
+
+/** Whether the split still falls on the dates its chosen start date gives it. */
+export const linesUp = (routine: Routine, recent: WorkoutSession[], today: string) =>
+  !routine.starts_on || daysBetween(routine.starts_on, dayOneDate(routine, recent, today)) % routine.routine_days.length === 0;
+
+/** The first date from today on that is a whole number of rounds of the split after a start date. */
+export function nextStart(startsOn: string, length: number, today: string): string {
+  const since = daysBetween(startsOn, today);
+  return since <= 0 ? startsOn : addDays(startsOn, Math.ceil(since / length) * length);
+}
+
 /** Whether a workout has anything in it besides exercises marked skipped. */
 export const wasTrained = (s: RecentSession) =>
   s.set_logs.length > 0 || s.session_exercise_status.some((x) => x.status !== "skipped");
