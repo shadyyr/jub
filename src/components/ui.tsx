@@ -159,6 +159,18 @@ export function Segmented<T extends string>({
   );
 }
 
+/** Slides its contents open and shut, at the pace of the weeks in History. Shut, they can't be reached. */
+export function Fold({ open, children }: { open: boolean; children: ReactNode }) {
+  return (
+    <div
+      inert={!open}
+      className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out-expo ${open ? "grid-rows-[1fr]" : "grid-rows-[0fr] opacity-0"}`}
+    >
+      <div className="min-h-0 overflow-hidden">{children}</div>
+    </div>
+  );
+}
+
 export function SkeletonRows({ rows = 4 }: { rows?: number }) {
   return (
     <div aria-hidden className="space-y-2">

@@ -3,7 +3,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Check, Equal, Minus, Plus, SlidersHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Button, ErrorNote, LinkButton, NotLoaded, PageHeader, Panel } from "@/components/ui";
+import { Button, ErrorNote, Fold, LinkButton, NotLoaded, PageHeader, Panel } from "@/components/ui";
 import { addDays, monthDay, num, numberChars, parseYmd, repRange, shortDate, typedNumber, ymd } from "@/lib/format";
 import { useExercises, useRecentSessions, useRoutines, useToday } from "@/lib/hooks";
 import { recordOf, scheduleOf, wasTrained } from "@/lib/schedule";
@@ -513,6 +513,9 @@ function ExerciseCard({
   const lastSorted = [...last].sort((a, b) => a.set_number - b.set_number);
   const from = lastSorted[0];
   const otherwise = !!from && plannedOtherwise(from.day_name);
+  // The last mark made, so the note keeps its words while it slides away.
+  const [marked, setMarked] = useState(status);
+  if (status && status !== marked) setMarked(status);
 
   return (
     <Panel>
@@ -533,7 +536,7 @@ function ExerciseCard({
           aria-label={`Status for ${rde.exercises.name}`}
           value={status ?? ""}
           onChange={(e) => onStatus((e.target.value || null) as ExerciseStatus | null)}
-          className={`h-9 shrink-0 rounded-full border-0 bg-surface-2 pl-3.5 text-sm font-semibold ${
+          className={`h-9 shrink-0 rounded-full border-0 bg-surface-2 pl-3.5 text-sm font-semibold transition-colors duration-200 ${
             status ? "text-warn" : "text-ink-2"
           }`}
         >
@@ -549,56 +552,56 @@ function ExerciseCard({
         </p>
       ) : null}
 
-      {status ? (
-        <p className="px-4 pb-4 text-sm text-ink-2">
-          Marked {status === "injury" ? "as injury" : "skipped"} for this session. Nothing to log.
+      <Fold open={!!status}>
+        {/* A new key for each mark, so switching between the two brings in the new words. */}
+        <p key={marked} className="anim-in px-4 pb-4 text-sm text-ink-2">
+          Marked {marked === "injury" ? "as injury" : "skipped"} for this session. Nothing to log.
         </p>
-      ) : (
-        <>
-          <div aria-hidden className="grid grid-cols-[1.5rem_1fr_1fr] gap-2 px-4 text-xs font-semibold text-ink-2">
-            <span>Set</span>
-            <span>Weight, lb</span>
-            <span>Reps</span>
-          </div>
-          <ol className="px-4 pt-1 pb-1">
-            {Array.from({ length: rows }, (_, i) => {
-              const n = i + 1;
-              return (
-                <SetRow
-                  key={n}
-                  n={n}
-                  added={n > initialRows}
-                  name={rde.exercises.name}
-                  log={logs.find((l) => l.set_number === n)}
-                  ghost={lastSorted.find((l) => l.set_number === n) ?? lastSorted[lastSorted.length - 1]}
-                  onSave={(w, r) => onSave(n, w, r)}
-                  onClear={() => onClear(n)}
-                />
-              );
-            })}
-          </ol>
-          <div className="flex gap-2 px-4 pt-1 pb-4">
-            <Button size="sm" onClick={() => setAdded(rows + 1 - rde.target_sets)} disabled={rows >= 20}>
-              <Plus size={16} aria-hidden />
-              Add set
+      </Fold>
+      <Fold open={!status}>
+        <div aria-hidden className="grid grid-cols-[1.5rem_1fr_1fr] gap-2 px-4 text-xs font-semibold text-ink-2">
+          <span>Set</span>
+          <span>Weight, lb</span>
+          <span>Reps</span>
+        </div>
+        <ol className="px-4 pt-1 pb-1">
+          {Array.from({ length: rows }, (_, i) => {
+            const n = i + 1;
+            return (
+              <SetRow
+                key={n}
+                n={n}
+                added={n > initialRows}
+                name={rde.exercises.name}
+                log={logs.find((l) => l.set_number === n)}
+                ghost={lastSorted.find((l) => l.set_number === n) ?? lastSorted[lastSorted.length - 1]}
+                onSave={(w, r) => onSave(n, w, r)}
+                onClear={() => onClear(n)}
+              />
+            );
+          })}
+        </ol>
+        <div className="flex gap-2 px-4 pt-1 pb-4">
+          <Button size="sm" onClick={() => setAdded(rows + 1 - rde.target_sets)} disabled={rows >= 20}>
+            <Plus size={16} aria-hidden />
+            Add set
+          </Button>
+          {/* Only sets added beyond the plan can be taken away again. */}
+          {rows > rde.target_sets ? (
+            <Button
+              size="sm"
+              onClick={() => {
+                // The last row goes, and anything logged in it with it.
+                if (logs.some((l) => l.set_number === rows)) onClear(rows);
+                setAdded(rows - 1 - rde.target_sets);
+              }}
+            >
+              <Minus size={16} aria-hidden />
+              Remove set
             </Button>
-            {/* Only sets added beyond the plan can be taken away again. */}
-            {rows > rde.target_sets ? (
-              <Button
-                size="sm"
-                onClick={() => {
-                  // The last row goes, and anything logged in it with it.
-                  if (logs.some((l) => l.set_number === rows)) onClear(rows);
-                  setAdded(rows - 1 - rde.target_sets);
-                }}
-              >
-                <Minus size={16} aria-hidden />
-                Remove set
-              </Button>
-            ) : null}
-          </div>
-        </>
-      )}
+          ) : null}
+        </div>
+      </Fold>
     </Panel>
   );
 }
