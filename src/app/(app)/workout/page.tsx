@@ -183,6 +183,7 @@ function Workout({ today }: { today: string }) {
           <DayWorkout
             key={past?.id ?? day.id}
             day={day}
+            days={days}
             session={past ?? session}
             past={past?.session_date ?? null}
             onFinished={() => {
@@ -265,13 +266,28 @@ function mergeRepeats(list: RoutineDayExercise[]): RoutineDayExercise[] {
   return [...byExercise.values()];
 }
 
+/** "150 × 7, 7, 6 · 140 × 8": sets in order, with the weight said once for each run of it. */
+function setsDone(sets: LastSet[]): string {
+  const runs: { weight: number; reps: number[] }[] = [];
+  for (const s of sets) {
+    const run = runs[runs.length - 1];
+    if (run && run.weight === Number(s.weight)) run.reps.push(s.reps);
+    else runs.push({ weight: Number(s.weight), reps: [s.reps] });
+  }
+  // A line can break between weights, but not inside "140 × 8".
+  return runs.map((r) => `${num(r.weight, 2)} × ${r.reps.join(", ")}`.replaceAll(" ", "\u00a0")).join(" · ");
+}
+
 function DayWorkout({
   day,
+  days,
   session,
   past,
   onFinished,
 }: {
   day: RoutineDay;
+  /** Every day of the split, to see how else an exercise is planned. */
+  days: RoutineDay[];
   session: WorkoutSession | null;
   /** The date of a workout that is already over, when that is what is being looked at. */
   past: string | null;
@@ -365,6 +381,19 @@ function DayWorkout({
     .filter((id) => !exerciseIds.includes(id))
     .map((id) => ({ id, name: library?.find((e) => e.id === id)?.name ?? "Exercise" }));
   // Without signal the note about unsaved sets says enough.
+  /** Whether another day of the split asks for a different number of sets or reps of this exercise. */
+  const plannedOtherwise = (rde: RoutineDayExercise, dayName: string) => {
+    if (dayName === day.name) return false;
+    const there = days.find((d) => d.name === dayName);
+    const other = there && mergeRepeats(there.routine_day_exercises).find((x) => x.exercise_id === rde.exercise_id);
+    return (
+      !other ||
+      other.target_sets !== rde.target_sets ||
+      other.rep_min !== rde.rep_min ||
+      other.rep_max !== rde.rep_max ||
+      other.to_failure !== rde.to_failure
+    );
+  };
   const error = unsaved.waiting ? null : last.error;
 
   return (
@@ -399,6 +428,7 @@ function DayWorkout({
             key={rde.exercise_id}
             rde={rde}
             planned={planned}
+            plannedOtherwise={(dayName) => planned && plannedOtherwise(rde, dayName)}
             logs={logged.filter((s) => s.exercise_id === rde.exercise_id)}
             // Looking back, a workout done since then is not "last time".
             last={(last.data ?? []).filter((s) => s.exercise_id === rde.exercise_id && (!past || s.session_date < past))}
@@ -466,6 +496,7 @@ function UnsavedNote() {
 function ExerciseCard({
   rde,
   planned,
+  plannedOtherwise,
   logs,
   last,
   status,
@@ -476,6 +507,8 @@ function ExerciseCard({
   rde: RoutineDayExercise;
   /** False for an exercise that was logged but is no longer on this day. */
   planned: boolean;
+  /** Whether the named day has its own sets or reps for this exercise. */
+  plannedOtherwise: (dayName: string) => boolean;
   logs: SetLog[];
   last: LastSet[];
   status: ExerciseStatus | null;
@@ -505,6 +538,12 @@ function ExerciseCard({
               </span>
             ) : null}
           </p>
+          {/* The grey numbers come from a day with its own target, so say what was done there. */}
+          {from && plannedOtherwise(from.day_name) ? (
+            <p className="num text-sm text-ink-3">
+              {lastSorted.length} {lastSorted.length === 1 ? "set" : "sets"} that day: {setsDone(lastSorted)}
+            </p>
+          ) : null}
         </div>
         <select
           aria-label={`Status for ${rde.exercises.name}`}
