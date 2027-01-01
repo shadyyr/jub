@@ -100,6 +100,13 @@ export function useRecentSessions() {
 
 export const HISTORY_LIMIT = 300;
 
+const HISTORY_SELECT =
+  "id,day_name,session_date,started_at,completed_at,routine_day_id,set_logs(exercise_id,set_number,weight,reps,exercises(name)),session_exercise_status(exercise_id,status,exercises(name))";
+
+/** One workout as it is in the database right now, or null if it is gone. */
+export const fetchWorkout = async (id: string) =>
+  unwrap(await supabase.from("workout_sessions").select(HISTORY_SELECT).eq("id", id).maybeSingle()) as unknown as HistorySession | null;
+
 /** A day that was missed altogether: nothing logged and every exercise skipped. */
 export const isSkippedDay = (s: HistorySession) =>
   s.set_logs.length === 0 && s.session_exercise_status.length > 0 && s.session_exercise_status.every((x) => x.status === "skipped");
@@ -115,9 +122,7 @@ export function useWorkoutHistory() {
       const sessions = unwrap(
         await supabase
           .from("workout_sessions")
-          .select(
-            "id,day_name,session_date,started_at,completed_at,routine_day_id,set_logs(exercise_id,set_number,weight,reps,exercises(name)),session_exercise_status(exercise_id,status,exercises(name))",
-          )
+          .select(HISTORY_SELECT)
           .order("session_date", { ascending: false })
           .order("started_at", { ascending: false })
           .limit(HISTORY_LIMIT),
