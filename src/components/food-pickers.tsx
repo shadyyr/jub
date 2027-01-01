@@ -148,10 +148,14 @@ export function ScanTab({ onPick, onUnknown }: { onPick: (f: FoodDraft) => void;
       if (saved[0]) return { code, food: saved[0] };
       return { code, food: (await api<{ food: FoodDraft | null }>(`barcode=${code}`)).food };
     },
-    onSuccess: ({ food }) => {
-      if (food) onPick(food);
-    },
   });
+  // Tied to this call, so an answer that arrives after the user has moved on is dropped.
+  const look = (code: string) =>
+    lookup.mutate(code, {
+      onSuccess: ({ food }) => {
+        if (food) onPick(food);
+      },
+    });
 
   const unknown = lookup.data && !lookup.data.food ? lookup.data.code : null;
 
@@ -162,7 +166,7 @@ export function ScanTab({ onPick, onUnknown }: { onPick: (f: FoodDraft) => void;
           Looking up {lookup.variables}…
         </div>
       ) : unknown || lookup.error ? null : (
-        <Scanner key={scanKey} onDetected={(code) => lookup.mutate(code)} />
+        <Scanner key={scanKey} onDetected={look} />
       )}
 
       {unknown ? (
@@ -201,7 +205,7 @@ export function ScanTab({ onPick, onUnknown }: { onPick: (f: FoodDraft) => void;
         className="flex items-end gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          lookup.mutate(manual.trim());
+          look(manual.trim());
         }}
       >
         <Field label="Or type the barcode number" className="flex-1">
@@ -457,6 +461,8 @@ export function NewFoodForm({ barcode, onCreate }: { barcode: string | null; onC
   );
 }
 
+const newIds = () => ({ food: crypto.randomUUID(), entry: crypto.randomUUID() });
+
 export function Confirm({
   food: listed,
   date,
@@ -481,6 +487,8 @@ export function Confirm({
   // The user's own figures, once they correct the listing. Kept with the food when it's logged.
   const [edits, setEdits] = useState<(Macros & { nutrients: Nutrients }) | null>(null);
   const [editing, setEditing] = useState(false);
+  // Chosen before sending, so a save repeated after a lost reply lands on the same rows.
+  const [ids, setIds] = useState(newIds);
   const food: FoodDraft = edits ? { ...listed, ...edits } : listed;
   const measure = measureOf(food);
   const issues = foodIssues(food);
@@ -536,14 +544,15 @@ export function Confirm({
           }
         }
         if (!foodId) {
-          const saved = unwrap(await supabase.from("foods").insert(food).select("id").single()) as { id: string };
+          const saved = unwrap(await supabase.from("foods").upsert({ ...food, id: ids.food }, { onConflict: "id" }).select("id").single()) as { id: string };
           foodId = saved.id;
         }
       }
       unwrap(
         await supabase
           .from("food_entries")
-          .insert({
+          .upsert({
+            id: ids.entry,
             entry_date: date,
             meal,
             food_id: foodId,
@@ -558,13 +567,15 @@ export function Confirm({
             carbs: food.carbs,
             fat: food.fat,
             nutrients: food.nutrients ?? {},
-          })
+          }, { onConflict: "id" })
           .select("id")
           .single(),
       );
       await onLogged?.();
     },
     onSuccess: () => {
+      // This screen can be come back to, and logging again then is a new entry.
+      setIds(newIds());
       qc.invalidateQueries({ queryKey: ["entries", date] });
       qc.invalidateQueries({ queryKey: ["foods"] });
       router.push(back);

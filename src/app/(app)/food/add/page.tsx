@@ -6,7 +6,8 @@ import { Suspense, useState } from "react";
 import { Confirm, NewFoodForm, ScanTab, SearchTab } from "@/components/food-pickers";
 import { MealBuilder, MealsTab } from "@/components/meals";
 import { LinkButton, Segmented, SkeletonRows } from "@/components/ui";
-import { dayLabel, ymd } from "@/lib/format";
+import { dayLabel } from "@/lib/format";
+import { useToday } from "@/lib/hooks";
 import { supabase } from "@/lib/supabase";
 import { MEALS, type FoodDraft, type SavedMeal } from "@/lib/types";
 
@@ -22,12 +23,19 @@ export default function AddFoodPage() {
 
 function AddFood() {
   const params = useSearchParams();
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(params.get("date") ?? "") ? params.get("date")! : ymd();
+  const today = useToday();
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(params.get("date") ?? "") ? params.get("date")! : today;
   const initialMeal = MEALS.find((m) => m.id === params.get("meal"))?.id ?? "snack";
-  const back = date === ymd() ? "/food" : `/food?date=${date}`;
+  const back = date === today ? "/food" : `/food?date=${date}`;
 
   const [tab, setTab] = useState<Tab>("search");
   const [picked, setPicked] = useState<FoodDraft | null>(null);
+  // Counts foods picked, so each gets its own confirm step with nothing carried over.
+  const [pick, setPick] = useState(0);
+  const choose = (f: FoodDraft) => {
+    setPicked(f);
+    setPick((n) => n + 1);
+  };
   const [prefillBarcode, setPrefillBarcode] = useState<string | null>(null);
   // A saved meal being logged, and the meal being built or edited ("new" for a fresh one).
   const [pickedMeal, setPickedMeal] = useState<SavedMeal | null>(null);
@@ -47,6 +55,7 @@ function AddFood() {
         <MealBuilder meal={building === "new" ? null : building} onDone={() => setBuilding(null)} />
       ) : picked ? (
         <Confirm
+          key={pick}
           food={picked}
           date={date}
           initialMeal={initialMeal}
@@ -76,10 +85,10 @@ function AddFood() {
             ]}
           />
           <div key={tab} className="anim-in mt-5">
-            {tab === "search" ? <SearchTab onPick={setPicked} /> : null}
+            {tab === "search" ? <SearchTab onPick={choose} /> : null}
             {tab === "scan" ? (
               <ScanTab
-                onPick={setPicked}
+                onPick={choose}
                 onUnknown={(code) => {
                   setPrefillBarcode(code);
                   setTab("new");
@@ -90,12 +99,12 @@ function AddFood() {
               <MealsTab
                 onLog={(meal, draft) => {
                   setPickedMeal(meal);
-                  setPicked(draft);
+                  choose(draft);
                 }}
                 onBuild={setBuilding}
               />
             ) : null}
-            {tab === "new" ? <NewFoodForm barcode={prefillBarcode} onCreate={setPicked} /> : null}
+            {tab === "new" ? <NewFoodForm barcode={prefillBarcode} onCreate={choose} /> : null}
           </div>
         </>
       )}
