@@ -1,5 +1,6 @@
 import { dateSpan, isEmptyDay, planImport, type ExistingWorkout, type ImportPlan, type PlannedSession, type PlanOptions } from "./run-import";
-import type { Sheet } from "./sheet-import";
+import { weekdayOf, type Sheet } from "./sheet-import";
+import { addDays, parseYmd } from "./format";
 import { supabase } from "./supabase";
 import { hasUnsaved } from "./unsaved";
 
@@ -321,12 +322,15 @@ export async function runImport(sheet: Sheet, opts: RunOptions, shown: ImportPla
       "session_id,exercise_id",
     );
 
+    // A full week of days named after weekdays stays on them, rather than carrying on in order from today.
+    const first = days.length === 7 ? weekdayOf(days[0].name) : null;
+    const startsOn = first == null ? null : addDays(opts.today, -((parseYmd(opts.today).getDay() - first + 7) % 7));
     // Everything is there. This one change makes it count.
     journal.sameUser();
     const named = check(
       await supabase
         .from("routines")
-        .update({ name: opts.routineName, ...(opts.makeActive ? { is_active: true, schedule_from: opts.today } : {}) })
+        .update({ name: opts.routineName, ...(opts.makeActive ? { is_active: true, schedule_from: opts.today } : {}), ...(startsOn ? { starts_on: startsOn, starts_on_set_at: new Date().toISOString() } : {}) })
         .eq("id", routineId)
         .select("id")
         .abortSignal(timeout()),

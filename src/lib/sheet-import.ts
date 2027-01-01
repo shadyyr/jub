@@ -50,6 +50,8 @@ export type Sheet = {
   unit: Unit;
   /** The sheet says it is in this unit, so it was not just assumed. */
   unitSaid: boolean;
+  /** Sets are written "8 x 135", reps before the weight. */
+  repsFirst: boolean;
   /** Said on the review when the columns are not labelled as weeks or dates and were taken as weeks. */
   unsure: string | null;
   /** The headings are dates with no year, which had to be worked out. */
@@ -171,13 +173,51 @@ function parseSet(text: string, plateLb: number, unit: Unit): ReadSet | null {
   return { weight, reps, plates, small: /^[1-5]$/.test(parts[0]) ? Number(parts[0]) : null };
 }
 
+/** Turns "8 x 135, 8 x 140" around into "135 x 8, 140 x 8", for sheets that put the reps first. */
+const weightFirst = (cell: string) =>
+  cell.replace(
+    /(\d+)[ \t]*(?:reps?)?[ \t]*[x×✕][ \t]*((?:bw|body ?weight|\d+(?:[.,]\d+(?!\d*[ \t]*[x×✕]))?[ \t]*(?:lbs?|kgs?|p\b)?)(?:[ \t]*\+[ \t]*\d+(?:\.\d+)?[ \t]*(?:lbs?|kgs?|p\b)?)*)/gi,
+    "$2 x $1",
+  );
+
+/** The two plain numbers of a set like "8 x 135", when that is all there is to go on. */
+const plainPairs = (cell: string) =>
+  cell
+    .split(/[\n;,]/)
+    .map((part) => part.match(/^\s*(\d+(?:\.\d+)?)\s*[x×✕]\s*(\d+(?:\.\d+)?)\s*$/i))
+    .filter((m) => m != null)
+    .map((m) => [Number(m[1]), Number(m[2])] as const);
+
+/**
+ * Whether a sheet seems to write its sets reps first. Across most of its sets, either the second
+ * number is more than anyone's usual reps and the first is not, or only the first one matches
+ * the reps the row aims for.
+ */
+function looksRepsFirst(sheet: Pick<Sheet, "cells" | "roles">): boolean {
+  let turned = 0;
+  let all = 0;
+  let target: Target | null = null;
+  sheet.cells.forEach((row, r) => {
+    if (sheet.roles[r] !== "exercise" && sheet.roles[r] !== "more") return;
+    target = parseTarget(row[1]) ?? (sheet.roles[r] === "more" ? target : null);
+    const aim = target;
+    const fits = (n: number) => !!aim && n >= aim.repMin - 2 && n <= (aim.repMax ?? aim.repMin) + 2;
+    for (const [a, b] of row.slice(WEEK_COL).flatMap(plainPairs)) {
+      all++;
+      if (a % 1 === 0 && a <= 30 && b > a && (b > 30 || (fits(a) && !fits(b)))) turned++;
+    }
+  });
+  return all > 1 && turned / all > 0.6;
+}
+
 /**
  * Reads one logged cell such as "35 x 12", "1p + 25 x 12", "BW x 10" or "injury". A cell may hold
  * several sets, split by line breaks, semicolons or commas. `plateLb` is what one "p" counts for,
  * and `target` what the row aims for, since a cell repeating it is a plan and not a logged set.
  */
-export function parseCell(raw: string, plateLb: number, unit: Unit = "lb", target: Target | null = null): CellRead {
-  const s = clean(raw);
+export function parseCell(written: string, plateLb: number, unit: Unit = "lb", target: Target | null = null, repsFirst = false): CellRead {
+  const raw = repsFirst ? weightFirst(written) : written;
+  const s = clean(written);
   // A lone dash is how people write "nothing here".
   if (s === "" || s === "-") return { kind: "empty" };
   if (/^(injury|injured|hurt)$/.test(s)) return { kind: "injury" };
@@ -779,9 +819,12 @@ export function readSheet(raw: Grid, today: string = ymd()): Sheet {
 
   const order = weeks.map((_, i) => i).sort((a, b) => (dated ? weeks[a].date!.localeCompare(weeks[b].date!) : weeks[a].number - weeks[b].number));
   const rows = blocks.flatMap((b) => b.rows);
+  const cells = rows.map((x) => [x.name, x.target, ...order.map((w) => x.logged.get(w) ?? "")]);
+  const roles = rows.map((x) => x.role);
   return {
-    cells: rows.map((x) => [x.name, x.target, ...order.map((w) => x.logged.get(w) ?? "")]),
-    roles: rows.map((x) => x.role),
+    cells,
+    roles,
+    repsFirst: looksRepsFirst({ cells, roles }),
     weeks: order.map((w) => weeks[w]),
     unit: said ?? "lb",
     unitSaid: said !== null,
@@ -889,7 +932,7 @@ export function analyze(sheet: Sheet, plateLb: number): Analysis {
     if (role === "exercise") above = null;
     if (row[1].trim() !== "" && !target) unreadable.add(`${r}:1`);
     sheet.weeks.forEach((_, w) => {
-      const read = parseCell(row[WEEK_COL + w], plateLb, sheet.unit, target ?? above);
+      const read = parseCell(row[WEEK_COL + w], plateLb, sheet.unit, target ?? above, sheet.repsFirst);
       if (read.kind === "unreadable") unreadable.add(`${r}:${WEEK_COL + w}`);
       if (read.kind === "sets" && read.plates) usesPlates = true;
     });
@@ -927,7 +970,7 @@ export function loggedSets(sheet: Sheet, ex: SheetExercise, week: number, plateL
   let target: Target | null = null;
   const reads = ex.rows.map((r) => {
     target = parseTarget(sheet.cells[r][1]) ?? (sheet.roles[r] === "more" ? target : null);
-    return parseCell(sheet.cells[r][WEEK_COL + week], plateLb, sheet.unit, target);
+    return parseCell(sheet.cells[r][WEEK_COL + week], plateLb, sheet.unit, target, sheet.repsFirst);
   });
   return { sets: reads.flatMap((x) => (x.kind === "sets" ? x.sets : [])), injury: reads.some((x) => x.kind === "injury") };
 }

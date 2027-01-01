@@ -10,7 +10,7 @@ import { useToday } from "@/lib/hooks";
 import { chooseImport, unsettled, openSheet, saveImport, startImports, updateImport, useImport, type ImportJob } from "@/lib/import-job";
 import { fetchExisting } from "@/lib/import-writes";
 import { dateSpan, defaultStart, isDate, likelyLastWeek, planImport, type LeftOut } from "@/lib/run-import";
-import { analyze, parseCell, parsePasted, parseTarget, readSheet, WEEK_COL, weekdayOf, type Role, type Sheet, type Target, type Unit } from "@/lib/sheet-import";
+import { analyze, loggedSets, parseCell, parsePasted, parseTarget, readSheet, WEEK_COL, weekdayOf, type Role, type Sheet, type Target, type Unit } from "@/lib/sheet-import";
 
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
@@ -279,7 +279,13 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
   // With every workout left out, all an import could add is an empty copy of the split.
   const nothingNew = checked && plan.sessions.length === 0 && plan.leftOut.length > 0;
   const isProgram = sheet.cells.every((row, r) => !exerciseOf.has(r) || row.slice(WEEK_COL).every((c) => c.trim() === ""));
-  const makeActive = job.choices.makeActive ?? (plan.sessions.length > 0 || isProgram);
+  // A log with no days in it is not a split to train from, and would count every other day as missed.
+  const makeActive = job.choices.makeActive ?? (training.length > 1 && (plan.sessions.length > 0 || isProgram));
+  // One real set, to say in words how the two numbers in a cell were taken.
+  const example = training
+    .flatMap((d) => d.exercises)
+    .flatMap((ex) => sheet.weeks.slice(0, weeks).map((_, w) => ({ ex, w, set: loggedSets(sheet, ex, w, plateLb).sets.find((s) => s.weight > 0) })))
+    .find((x) => x.set);
   const looksLikePlan = [...a.unreadable].filter(inUse).some((key) => {
     const [r, c] = key.split(":").map(Number);
     return c >= WEEK_COL && !!parseTarget(sheet.cells[r][c]);
@@ -316,9 +322,9 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
         {badCount ? (
           <>
             {" "}
-            <b className="text-bad">{many(badCount, "cell")} could not be read</b> and {badCount === 1 ? "is" : "are"} outlined in red. Write sets like 35 x 12. Sets left
+            <b className="text-bad">{many(badCount, "cell")} could not be read</b> and {badCount === 1 ? "is" : "are"} outlined in red. Write sets like {sheet.repsFirst ? "12 x 35" : "35 x 12"}. Sets left
             in red are skipped.
-            {looksLikePlan ? ` Something like 3 x 10 could be a weight or a plan for 3 sets, so it is red too. If it is a weight, write 3 ${sheet.unit} x 10.` : ""}
+            {looksLikePlan ? ` Something like 3 x 10 could be a weight or a plan for 3 sets, so it is red too. If it is a weight, write ${sheet.repsFirst ? `10 x 3 ${sheet.unit}` : `3 ${sheet.unit} x 10`}.` : ""}
           </>
         ) : null}
       </p>
@@ -348,6 +354,26 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
           <option value="kg">Kilograms (kg)</option>
         </select>
       </Field>
+
+      <Field label="Sets are written" className="mt-4 max-w-sm">
+        <select
+          className={inputClass}
+          value={sheet.repsFirst ? "reps" : "weight"}
+          onChange={(e) => updateImport({ sheet: { ...sheet, repsFirst: e.target.value === "reps" } })}
+        >
+          <option value="weight">Weight × reps, like 135 x 8</option>
+          <option value="reps">Reps × weight, like 8 x 135</option>
+        </select>
+      </Field>
+      {example ? (
+        <p className="num mt-3 rounded-md bg-surface-2 px-3.5 py-3 text-sm">
+          So {example.ex.name} in {weekName(example.w)} is{" "}
+          <b>
+            {num(example.set!.weight)} lb for {example.set!.reps} {example.set!.reps === 1 ? "rep" : "reps"}
+          </b>
+          . If that is the wrong way round, change it above.
+        </p>
+      ) : null}
 
       {sheet.unit === "kg" ? (
         <p className="mt-3 text-sm">
@@ -464,7 +490,7 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
                   {sheet.weeks.map((_, w) => {
                     const cell = row[WEEK_COL + w];
                     const unreadable = a.unreadable.has(`${r}:${WEEK_COL + w}`);
-                    const read = parseCell(cell, plateLb, sheet.unit, target ?? own?.target);
+                    const read = parseCell(cell, plateLb, sheet.unit, target ?? own?.target, sheet.repsFirst);
                     const injury = read.kind === "injury";
                     // A weight turned into pounds is shown where it was typed.
                     const converted = !unreadable && read.kind === "sets" && (/kg/i.test(cell) || (sheet.unit === "kg" && /\d/.test(cell)));
