@@ -2,36 +2,26 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Check, EllipsisVertical } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useAuth } from "@/components/providers";
 import { Button, ErrorNote, Field, LinkButton, NotLoaded, inputClass } from "@/components/ui";
 import { monthDay, numberChars, repRange, shortDate, typedNumber } from "@/lib/format";
 import { useToday } from "@/lib/hooks";
-import {
-  dateSpan,
-  defaultStart,
-  fetchExisting,
-  isDate,
-  likelyLastWeek,
-  newAttempt,
-  planImport,
-  runImport,
-  type ImportAttempt,
-  type ImportPlan,
-  type LeftOut,
-} from "@/lib/run-import";
-import { analyze, parseCell, parsePasted, parseTarget, readSheet, WEEK_COL, type Role, type Sheet, type Target } from "@/lib/sheet-import";
-
-type Source = "paste" | "screenshot";
-type Done = { workouts: number; sets: number };
+import { chooseImport, leftBehind, openSheet, saveImport, startImports, updateImport, useImport, type ImportJob } from "@/lib/import-job";
+import { dateSpan, defaultStart, fetchExisting, isDate, likelyLastWeek, planImport, type LeftOut } from "@/lib/run-import";
+import { analyze, parseCell, parsePasted, parseTarget, readSheet, WEEK_COL, weekdayOf, type Role, type Sheet, type Target, type Unit } from "@/lib/sheet-import";
 
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 export default function ImportPage() {
-  const [source, setSource] = useState<Source>("paste");
-  const [sheet, setSheet] = useState<Sheet | null>(null);
-  const [done, setDone] = useState<Done | null>(null);
-  // Outlives "Start over", so anything a failed try left behind is still cleared by the next one.
-  const [attempt, setAttempt] = useState(newAttempt);
+  const { user } = useAuth();
+  const qc = useQueryClient();
+  const userId = user?.id;
+  const job = useImport(userId);
+  useEffect(() => {
+    if (userId) startImports(userId, qc);
+  }, [userId, qc]);
+  const { done, sheet, source } = job;
 
   return (
     <>
@@ -41,6 +31,12 @@ export default function ImportPage() {
         </LinkButton>
         <h1 className="text-2xl font-bold">Import workouts</h1>
       </header>
+
+      {job.leftover && job.phase !== "failed" ? (
+        <p role="status" className="mb-5 rounded-md bg-surface-2 px-3.5 py-3 text-sm text-ink-2">
+          An earlier import didn&apos;t finish, so what it had saved is being cleared.{job.leftover === "waiting" ? " It will keep trying." : ""}
+        </p>
+      ) : null}
 
       {done ? (
         <div className="rounded-lg bg-surface p-5">
@@ -57,24 +53,13 @@ export default function ImportPage() {
               Go to workout
             </LinkButton>
             <LinkButton href="/history">See history</LinkButton>
-            <Button variant="quiet" onClick={() => setDone(null)}>
+            <Button variant="quiet" onClick={() => updateImport({ phase: "editing", done: null })}>
               Import another
             </Button>
           </div>
         </div>
       ) : sheet ? (
-        <Review
-          sheet={sheet}
-          setSheet={setSheet}
-          attempt={attempt}
-          fromScreenshot={source === "screenshot"}
-          onStartOver={() => setSheet(null)}
-          onDone={(result) => {
-            setDone(result);
-            setSheet(null);
-            setAttempt(newAttempt());
-          }}
-        />
+        <Review sheet={sheet} job={job} />
       ) : (
         <>
           <p className="mb-5 text-ink-2">
@@ -82,12 +67,12 @@ export default function ImportPage() {
             <span className="num font-semibold text-ink">35 x 12</span>. You check everything before it is saved.
           </p>
           <Field label="Import from" className="mb-5">
-            <select className={inputClass} value={source} onChange={(e) => setSource(e.target.value as Source)}>
+            <select className={inputClass} value={source} onChange={(e) => updateImport({ source: e.target.value as ImportJob["source"] })}>
               <option value="paste">Cells pasted from a spreadsheet</option>
               <option value="screenshot">A screenshot of the spreadsheet</option>
             </select>
           </Field>
-          {source === "paste" ? <PasteSource onSheet={setSheet} /> : <ScreenshotSource onSheet={setSheet} />}
+          {source === "paste" ? <PasteSource text={job.text} /> : <ScreenshotSource />}
         </>
       )}
     </>
@@ -96,8 +81,8 @@ export default function ImportPage() {
 
 const hasExercises = (sheet: Sheet) => analyze(sheet, 45).days.some((d) => d.exercises.length > 0);
 
-function PasteSource({ onSheet }: { onSheet: (s: Sheet) => void }) {
-  const [text, setText] = useState("");
+function PasteSource({ text }: { text: string }) {
+  const { user } = useAuth();
   const [error, setError] = useState<string | null>(null);
 
   return (
@@ -105,7 +90,7 @@ function PasteSource({ onSheet }: { onSheet: (s: Sheet) => void }) {
       onSubmit={(e) => {
         e.preventDefault();
         const sheet = readSheet(parsePasted(text));
-        if (hasExercises(sheet)) onSheet(sheet);
+        if (hasExercises(sheet)) openSheet(user?.id, sheet, likelyLastWeek(sheet, 45));
         else setError("No exercises found. Copy the whole table, including the exercise names and the week headings.");
       }}
     >
@@ -118,7 +103,7 @@ function PasteSource({ onSheet }: { onSheet: (s: Sheet) => void }) {
           spellCheck={false}
           value={text}
           onChange={(e) => {
-            setText(e.target.value);
+            updateImport({ text: e.target.value });
             setError(null);
           }}
         />
@@ -133,7 +118,9 @@ function PasteSource({ onSheet }: { onSheet: (s: Sheet) => void }) {
   );
 }
 
-function ScreenshotSource({ onSheet }: { onSheet: (s: Sheet) => void }) {
+function ScreenshotSource() {
+  const { user } = useAuth();
+  const userId = user?.id;
   const [progress, setProgress] = useState<number | null>(null);
   const read = useMutation({
     mutationFn: async (file: File) => {
@@ -146,7 +133,7 @@ function ScreenshotSource({ onSheet }: { onSheet: (s: Sheet) => void }) {
     // The same picture would only fail the same way again, slowly.
     retry: false,
     networkMode: "always",
-    onSuccess: onSheet,
+    onSuccess: (sheet) => openSheet(userId, sheet, likelyLastWeek(sheet, 45)),
     onSettled: () => setProgress(null),
   });
 
@@ -238,32 +225,13 @@ function dateList(dates: string[]): string {
   return dates.length > 6 ? `${shown} and ${dates.length - 6} more` : shown;
 }
 
-function Review({
-  sheet,
-  setSheet,
-  attempt,
-  fromScreenshot,
-  onStartOver,
-  onDone,
-}: {
-  sheet: Sheet;
-  setSheet: (s: Sheet) => void;
-  attempt: ImportAttempt;
-  fromScreenshot: boolean;
-  onStartOver: () => void;
-  onDone: (r: Done) => void;
-}) {
-  const qc = useQueryClient();
+function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
   const today = useToday();
-  const [plate, setPlate] = useState("45");
+  const { name, weeks, plate } = job.choices;
   const plateOk = typedNumber(plate) > 0;
   const plateLb = plateOk ? typedNumber(plate) : 45;
-  const [weeks, setWeeks] = useState(() => likelyLastWeek(sheet, 45));
   // Follows the weeks chosen until a date is picked.
-  const [pickedStart, setPickedStart] = useState<string | null>(null);
-  const startDate = pickedStart ?? defaultStart(sheet, plateLb, weeks, today);
-  const [name, setName] = useState("Imported split");
-  const [makeActive, setMakeActive] = useState(true);
+  const startDate = job.choices.startDate ?? defaultStart(sheet, plateLb, weeks, today);
 
   const span = useMemo(() => dateSpan(sheet, { startDate, plateLb, weeks, today }), [sheet, startDate, plateLb, weeks, today]);
   const logged = useQuery({
@@ -272,8 +240,9 @@ function Review({
     staleTime: 0,
     queryFn: async () => {
       const rows = await fetchExisting(span!.from, span!.to);
-      // What a failed try left behind is cleared by the next one, so it is not a logged workout.
-      return rows.filter((w) => !attempt.undo?.sessionIds.includes(w.id));
+      // What a failed try left behind is being cleared, so it is not a logged workout.
+      const left = leftBehind();
+      return rows.filter((w) => !left.includes(w.id));
     },
   });
   const existing = logged.data;
@@ -285,21 +254,10 @@ function Review({
   const a = plan.analysis;
 
   const edit = (r: number, c: number, value: string) =>
-    setSheet({ ...sheet, cells: sheet.cells.map((row, i) => (i === r ? row.map((cell, j) => (j === c ? value : cell)) : row)) });
-  const setRole = (r: number, role: Role) => setSheet({ ...sheet, roles: sheet.roles.map((x, i) => (i === r ? role : x)) });
+    updateImport({ sheet: { ...sheet, cells: sheet.cells.map((row, i) => (i === r ? row.map((cell, j) => (j === c ? value : cell)) : row)) } });
+  const setRole = (r: number, role: Role) => updateImport({ sheet: { ...sheet, roles: sheet.roles.map((x, i) => (i === r ? role : x)) } });
 
-  const save = useMutation({
-    mutationFn: (shown: ImportPlan) =>
-      runImport(sheet, { startDate, plateLb, weeks, today, routineName: name.trim() || "Imported split", makeActive }, shown, attempt),
-    // Trying again is left to the person: a second go at half an import must clear the first one.
-    retry: false,
-    networkMode: "always",
-    onSuccess: (_, shown) => onDone({ workouts: shown.sessions.length, sets: shown.setCount }),
-    // A failed import may still have changed something, so every screen reloads either way.
-    onSettled: () => {
-      qc.invalidateQueries();
-    },
-  });
+  const running = job.phase === "running";
 
   const training = a.days.filter((d) => !d.rest);
   const restDays = a.days.length - training.length;
@@ -317,6 +275,14 @@ function Review({
   const skippedWeeks = sheet.weeks.slice(weeks);
   const skippedEmpty = skippedWeeks.every((_, i) => sheet.cells.every((row, r) => !exerciseOf.has(r) || row[WEEK_COL + weeks + i].trim() === ""));
   const replaced = plan.replaces.length;
+  // With every workout left out, all an import could add is an empty copy of the split.
+  const nothingNew = checked && plan.sessions.length === 0 && plan.leftOut.length > 0;
+  const isProgram = sheet.cells.every((row, r) => !exerciseOf.has(r) || row.slice(WEEK_COL).every((c) => c.trim() === ""));
+  const makeActive = job.choices.makeActive ?? (plan.sessions.length > 0 || isProgram);
+  const looksLikePlan = [...a.unreadable].filter(inUse).some((key) => {
+    const [r, c] = key.split(":").map(Number);
+    return c >= WEEK_COL && !!parseTarget(sheet.cells[r][c]);
+  });
 
   const problems = [
     a.unnamed.length ? `${a.unnamed.length === 1 ? "A row needs" : `${a.unnamed.length} rows need`} a name. ${a.unnamed.length === 1 ? "It is" : "They are"} outlined in red above.` : null,
@@ -326,23 +292,30 @@ function Review({
     exercises === 0 ? "There are no exercises to import." : null,
     sheet.weeks.length && !isDate(startDate) ? "Choose a start date." : null,
     a.usesPlates && !plateOk ? "Enter how many pounds one “p” stands for." : null,
+    nothingNew
+      ? plan.leftOut.every((x) => x.why === "taken")
+        ? "Every workout in this sheet is already in your log, so there is nothing to import."
+        : "None of the workouts in this sheet would be added, for the reasons above, so there is nothing to import."
+      : null,
   ].filter((p) => p != null);
 
   return (
-    <>
+    <fieldset disabled={running} className="min-w-0">
       <p className="num text-ink-2">
         Found <b className="text-ink">{many(training.length, "day")}</b>
+        {training.length ? ` (${training.map((d) => d.name || "no name").join(", ")})` : ""}
         {restDays ? (
           <>
             , <b className="text-ink">{many(restDays, "rest day")}</b>
           </>
         ) : null}
-        , <b className="text-ink">{many(exercises, "exercise")}</b> and <b className="text-ink">{many(sheet.weeks.length, "week")}</b>.
+        , <b className="text-ink">{many(exercises, "exercise")}</b> and <b className="text-ink">{many(sheet.weeks.length, dated ? "date" : "week")}</b>.
         {badCount ? (
           <>
             {" "}
             <b className="text-bad">{many(badCount, "cell")} could not be read</b> and {badCount === 1 ? "is" : "are"} outlined in red. Write sets like 35 x 12. Sets left
             in red are skipped.
+            {looksLikePlan ? " Something like 3 x 10 could be a weight or a plan for 3 sets, so it is red too. If it is a weight, write 3 lb x 10." : ""}
           </>
         ) : null}
       </p>
@@ -350,12 +323,27 @@ function Review({
         If a row was read as the wrong thing, change it with the ⋮ beside it. Grey rows are left out.
         {sheet.droppedCols.length ? ` Columns not brought in: ${sheet.droppedCols.join(", ")}.` : ""}
       </p>
-      {fromScreenshot ? (
+      {job.source === "screenshot" ? (
         <p className="mt-2 text-sm text-ink-2">
           Check the numbers against your sheet before importing. Decimal points are the most common miss: 27.5 can come
           through as 275.
         </p>
       ) : null}
+
+      <Field
+        label="These weights are in"
+        hint={
+          sheet.unit === "kg"
+            ? "Saved in pounds, to the nearest half: 60 kg becomes 132.5 lb. A weight with its own unit keeps it."
+            : "Saved in pounds. A weight written with kg is converted, to the nearest half pound."
+        }
+        className="mt-4 max-w-sm"
+      >
+        <select className={inputClass} value={sheet.unit} onChange={(e) => updateImport({ sheet: { ...sheet, unit: e.target.value as Unit } })}>
+          <option value="lb">Pounds (lb)</option>
+          <option value="kg">Kilograms (kg)</option>
+        </select>
+      </Field>
 
       <div className="-mx-4 mt-4 overflow-x-auto px-4 md:mx-0 md:px-0">
         <table className="border-separate border-spacing-0 text-sm">
@@ -461,7 +449,7 @@ function Review({
                   {sheet.weeks.map((_, w) => {
                     const cell = row[WEEK_COL + w];
                     const unreadable = a.unreadable.has(`${r}:${WEEK_COL + w}`);
-                    const injury = parseCell(cell, plateLb).kind === "injury";
+                    const injury = parseCell(cell, plateLb, sheet.unit).kind === "injury";
                     return (
                       <td key={w} className={`px-1 py-0.5 align-top ${w < weeks ? "" : "opacity-50"}`}>
                         <input
@@ -485,7 +473,7 @@ function Review({
 
       <div className="mt-7 grid gap-4 sm:grid-cols-2">
         <Field label="Name for this split">
-          <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
+          <input className={inputClass} value={name} onChange={(e) => chooseImport({ name: e.target.value })} />
         </Field>
         {sheet.weeks.length ? (
           <Field
@@ -493,16 +481,18 @@ function Review({
             hint={
               dated
                 ? "Read from your headings. Changing it moves every date by the same amount."
-                : `Each day in the split lands on the next date, and each week ${Math.max(7, a.days.length)} days later. Every date is shown in the table.`
+                : training.some((d) => weekdayOf(d.name) != null)
+                  ? "Days named after a weekday land on that weekday. Every date is shown in the table."
+                  : `Each day in the split lands on the next date, and each week ${Math.max(7, a.days.length)} days later. Every date is shown in the table.`
             }
           >
-            <input className={`${inputClass} num`} type="date" max={today} value={startDate} onChange={(e) => setPickedStart(e.target.value)} />
+            <input className={`${inputClass} num`} type="date" max={today} value={startDate} onChange={(e) => chooseImport({ startDate: e.target.value })} />
           </Field>
         ) : null}
         {sheet.weeks.length > 1 ? (
           <div>
             <Field label="Weeks to import">
-              <select className={inputClass} value={weeks} onChange={(e) => setWeeks(Number(e.target.value))}>
+              <select className={inputClass} value={weeks} onChange={(e) => chooseImport({ weeks: Number(e.target.value) })}>
                 {sheet.weeks.map((_, i) => (
                   <option key={i} value={i + 1}>
                     {i === 0 ? `${weekName(0)} only` : `${weekName(0)} to ${weekName(i)}`}
@@ -524,22 +514,28 @@ function Review({
         ) : null}
         {a.usesPlates ? (
           <Field label="Pounds that one “p” stands for" hint="1p x 8 is logged as this weight. 1p + 25 adds 25 to it.">
-            <input className={`${inputClass} num`} inputMode="decimal" value={plate} onChange={(e) => setPlate(numberChars(e.target.value))} />
+            <input className={`${inputClass} num`} inputMode="decimal" value={plate} onChange={(e) => chooseImport({ plate: numberChars(e.target.value) })} />
           </Field>
         ) : null}
-        <label className="flex min-h-12 items-center gap-3 self-end rounded-md bg-surface-2 px-3.5">
-          <input type="checkbox" className="size-4 accent-(--ink)" checked={makeActive} onChange={(e) => setMakeActive(e.target.checked)} />
-          <span className="font-semibold">Use this as my current split</span>
-        </label>
+        {nothingNew ? null : (
+          <label className="flex min-h-12 items-center gap-3 self-end rounded-md bg-surface-2 px-3.5">
+            <input type="checkbox" className="size-4 accent-(--ink)" checked={makeActive} onChange={(e) => chooseImport({ makeActive: e.target.checked })} />
+            <span className="font-semibold">Use this as my current split</span>
+          </label>
+        )}
       </div>
 
       <div className="num mt-5 space-y-2 text-ink-2">
         {checked ? (
           <>
-            <p>
-              This will add the split and <b className="text-ink">{many(plan.sessions.length, "workout")}</b> with <b className="text-ink">{many(plan.setCount, "set")}</b>
-              {plan.sessions.length ? `, from ${fullDate(plan.sessions[0].date, today)} to ${fullDate(plan.sessions[plan.sessions.length - 1].date, today)}` : ""}.
-            </p>
+            {plan.sessions.length ? (
+              <p>
+                This will add the split and <b className="text-ink">{many(plan.sessions.length, "workout")}</b> with <b className="text-ink">{many(plan.setCount, "set")}</b>, from{" "}
+                {fullDate(plan.sessions[0].date, today)} to {fullDate(plan.sessions[plan.sessions.length - 1].date, today)}.
+              </p>
+            ) : nothingNew || (sheet.weeks.length && !isDate(startDate)) ? null : (
+              <p>This will add the split only, with no past workouts.</p>
+            )}
             {(["taken", "future", "clash"] as const).map((why) => {
               const dates = plan.leftOut.filter((x) => x.why === why).map((x) => x.date);
               return dates.length ? (
@@ -548,7 +544,7 @@ function Review({
                 </p>
               ) : null;
             })}
-            {replaced ? <p>{many(replaced, "day")} marked as skipped will be replaced by the workout in your sheet.</p> : null}
+            {replaced ? <p>{many(replaced, "day")} with nothing logged will be replaced by the workout in your sheet.</p> : null}
           </>
         ) : (
           <NotLoaded queries={[logged]} rows={1} />
@@ -563,16 +559,21 @@ function Review({
         </ul>
       ) : null}
       <div className="mt-3">
-        <ErrorNote error={save.error} />
+        <ErrorNote error={job.error} />
       </div>
       <div className="mt-4 flex gap-2">
-        <Button onClick={onStartOver} disabled={save.isPending}>
+        <Button onClick={() => updateImport({ sheet: null, phase: "editing", error: null })} disabled={running}>
           Start over
         </Button>
-        <Button variant="primary" className="flex-1" disabled={save.isPending || !checked || problems.length > 0} onClick={() => save.mutate(plan)}>
-          {save.isPending ? "Importing…" : "Import"}
+        <Button
+          variant="primary"
+          className="flex-1"
+          disabled={running || !checked || problems.length > 0}
+          onClick={() => saveImport(sheet, { startDate, plateLb, weeks, today, routineName: name.trim() || "Imported split", makeActive }, plan)}
+        >
+          {running ? "Importing…" : "Import"}
         </Button>
       </div>
-    </>
+    </fieldset>
   );
 }
