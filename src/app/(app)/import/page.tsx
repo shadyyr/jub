@@ -464,7 +464,7 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
                   {sheet.weeks.map((_, w) => {
                     const cell = row[WEEK_COL + w];
                     const unreadable = a.unreadable.has(`${r}:${WEEK_COL + w}`);
-                    const read = parseCell(cell, plateLb, sheet.unit);
+                    const read = parseCell(cell, plateLb, sheet.unit, target ?? own?.target);
                     const injury = read.kind === "injury";
                     // A weight turned into pounds is shown where it was typed.
                     const converted = !unreadable && read.kind === "sets" && (/kg/i.test(cell) || (sheet.unit === "kg" && /\d/.test(cell)));
