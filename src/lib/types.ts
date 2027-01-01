@@ -144,6 +144,7 @@ export type HistorySession = WorkoutSession & {
 
 /** One ingredient of a saved meal. Macros are per serving; `servings` is how much goes into the whole batch. */
 export type MealItem = Macros & {
+  id: string;
   name: string;
   brand: string | null;
   serving_label: string;

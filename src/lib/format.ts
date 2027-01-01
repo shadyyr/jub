@@ -29,6 +29,11 @@ export function shortDate(s: string): string {
   return parseYmd(s).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 }
 
+/** "Dec 28", where there is no room for the weekday. */
+export function monthDay(s: string): string {
+  return parseYmd(s).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
 /** 135 -> "135", 27.5 -> "27.5" */
 export function num(n: number, digits = 1): string {
   const f = Math.pow(10, digits);

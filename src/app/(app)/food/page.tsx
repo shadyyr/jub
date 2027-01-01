@@ -5,11 +5,11 @@ import { ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { Button, ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows, inputClass } from "@/components/ui";
-import { addDays, dayLabel, num, ymd } from "@/lib/format";
+import { addDays, dayLabel, num } from "@/lib/format";
 import { MoreNutrients } from "@/components/nutrients";
 import { sumNutrients } from "@/lib/nutrients";
 import { amountText } from "@/lib/units";
-import { useEntries, useProfile } from "@/lib/hooks";
+import { useEntries, useProfile, useToday } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import { MEALS, type FoodEntry, type Macros, type Profile } from "@/lib/types";
 
@@ -36,7 +36,8 @@ function total(entries: FoodEntry[]): Macros {
 function Diary() {
   const router = useRouter();
   const params = useSearchParams();
-  const today = ymd();
+  // Moves on at midnight, or when the app is opened again the next day.
+  const today = useToday();
   const date = /^\d{4}-\d{2}-\d{2}$/.test(params.get("date") ?? "") ? params.get("date")! : today;
   const go = (d: string) => router.replace(d === today ? "/food" : `/food?date=${d}`, { scroll: false });
 

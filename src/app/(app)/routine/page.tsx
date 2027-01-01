@@ -133,15 +133,20 @@ function NewRoutine({
 }) {
   const [name, setName] = useState("");
   const [template, setTemplate] = useState(TEMPLATES[0].id);
+  // Chosen once, so trying again after a dropped connection doesn't make a second split.
+  const [ids] = useState(() => ({ routine: crypto.randomUUID(), days: TEMPLATES[0].days.concat("", "", "").map(() => crypto.randomUUID()) }));
 
   const create = useMutation({
     mutationFn: async () => {
       const t = TEMPLATES.find((x) => x.id === template)!;
-      await supabase.from("routines").update({ is_active: false }).eq("is_active", true);
+      unwrap(await supabase.from("routines").update({ is_active: false }).eq("is_active", true).select("id"));
       const routine = unwrap(
         await supabase
           .from("routines")
-          .insert({ name: name.trim() || (t.days.length ? t.label : "My split"), is_active: true, schedule_from: ymd() })
+          .upsert(
+            { id: ids.routine, name: name.trim() || (t.days.length ? t.label : "My split"), is_active: true, schedule_from: ymd() },
+            { onConflict: "id" },
+          )
           .select("id")
           .single(),
       ) as { id: string };
@@ -149,7 +154,10 @@ function NewRoutine({
         unwrap(
           await supabase
             .from("routine_days")
-            .insert(t.days.map((d, i) => ({ routine_id: routine.id, name: d, position: i, is_rest: d === "Rest" })))
+            .upsert(
+              t.days.map((d, i) => ({ id: ids.days[i], routine_id: routine.id, name: d, position: i, is_rest: d === "Rest" })),
+              { onConflict: "id" },
+            )
             .select("id"),
         );
       }
@@ -217,6 +225,20 @@ const slotRow = (x: RoutineDayExercise) => ({
   to_failure: x.to_failure,
 });
 
+/** Checks the database too, as the page can be a moment behind two quick edits. */
+async function notOnDay(dayId: string, exerciseId: string, slotId: string) {
+  const found = unwrap(
+    await supabase
+      .from("routine_day_exercises")
+      .select("id")
+      .eq("routine_day_id", dayId)
+      .eq("exercise_id", exerciseId)
+      .neq("id", slotId)
+      .limit(1),
+  ) as { id: string }[];
+  if (found.length) throw new Error("That exercise is already on this day. Raise its sets instead.");
+}
+
 function RoutineEditor({
   routine,
   library,
@@ -235,6 +257,12 @@ function RoutineEditor({
   const [name, setName] = useState(routine.name);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const days = routine.routine_days;
+
+  const addDay = (day: { name: string; is_rest: boolean }) => {
+    // The id is set before sending, so a repeated request can't add the day twice.
+    const row = { id: crypto.randomUUID(), routine_id: routine.id, position: Math.max(-1, ...days.map((d) => d.position)) + 1, ...day };
+    run(async () => unwrap(await supabase.from("routine_days").upsert(row, { onConflict: "id" }).select("id")));
+  };
 
   const swapDays = (a: RoutineDay, b: RoutineDay) =>
     run(async () => {
@@ -300,41 +328,14 @@ function RoutineEditor({
       <div className="flex flex-wrap gap-2">
         <Button
           disabled={busy}
-          onClick={() =>
-            run(async () =>
-              unwrap(
-                await supabase
-                  .from("routine_days")
-                  .insert({
-                    routine_id: routine.id,
-                    name: `Day ${days.length + 1}`,
-                    position: Math.max(-1, ...days.map((d) => d.position)) + 1,
-                  })
-                  .select("id"),
-              ),
-            )
-          }
+          onClick={() => addDay({ name: `Day ${days.length + 1}`, is_rest: false })}
         >
           <Plus size={16} aria-hidden />
           Add day
         </Button>
         <Button
           disabled={busy}
-          onClick={() =>
-            run(async () =>
-              unwrap(
-                await supabase
-                  .from("routine_days")
-                  .insert({
-                    routine_id: routine.id,
-                    name: "Rest",
-                    is_rest: true,
-                    position: Math.max(-1, ...days.map((d) => d.position)) + 1,
-                  })
-                  .select("id"),
-              ),
-            )
-          }
+          onClick={() => addDay({ name: "Rest", is_rest: true })}
         >
           <Plus size={16} aria-hidden />
           Add rest day
@@ -451,13 +452,19 @@ function DayEditor({
 }) {
   const [name, setName] = useState(day.name);
   const [adding, setAdding] = useState("");
+  const [repeat, setRepeat] = useState<string | null>(null);
   const listId = useId();
   const items = day.routine_day_exercises;
+  const onDay = (name: string) => items.find((x) => x.exercises.name.toLowerCase() === name.toLowerCase())?.exercises.name;
 
   const addExercise = () => {
     const wanted = adding.trim();
     if (!wanted) return;
+    // Sets are logged per exercise, so a second copy on the same day would write over the first.
+    const same = onDay(wanted);
+    if (same) return setRepeat(same);
     setAdding("");
+    const id = crypto.randomUUID();
     run(async () => {
       // Reuse the library exercise with this name so push day and upper day share history.
       let ex = library.find((e) => e.name.toLowerCase() === wanted.toLowerCase());
@@ -465,17 +472,19 @@ function DayEditor({
         const found = unwrap(await supabase.from("exercises").select("id,name").ilike("name", wanted).limit(1)) as Exercise[];
         ex = found[0] ?? (unwrap(await supabase.from("exercises").insert({ name: wanted }).select("id,name").single()) as Exercise);
       }
+      await notOnDay(day.id, ex.id, id);
       unwrap(
         await supabase
           .from("routine_day_exercises")
-          .insert({
+          .upsert({
+            id,
             routine_day_id: day.id,
             exercise_id: ex.id,
             position: Math.max(-1, ...items.map((x) => x.position)) + 1,
             target_sets: 2,
             rep_min: 8,
             rep_max: 12,
-          })
+          }, { onConflict: "id" })
           .select("id"),
       );
     });
@@ -522,8 +531,8 @@ function DayEditor({
               unwrap(await supabase.from("routine_days").delete().eq("id", day.id).select("id"));
               notify(`Removed ${day.name}`, async () => {
                 const { id, routine_id, name, position, is_rest } = day;
-                unwrap(await supabase.from("routine_days").insert({ id, routine_id, name, position, is_rest }).select("id"));
-                if (items.length) unwrap(await supabase.from("routine_day_exercises").insert(items.map(slotRow)).select("id"));
+                unwrap(await supabase.from("routine_days").upsert({ id, routine_id, name, position, is_rest }, { onConflict: "id" }).select("id"));
+                if (items.length) unwrap(await supabase.from("routine_day_exercises").upsert(items.map(slotRow), { onConflict: "id" }).select("id"));
                 if (logged.length) {
                   unwrap(
                     await supabase
@@ -555,6 +564,7 @@ function DayEditor({
                   run={run}
                   notify={notify}
                   dayName={day.name}
+                  onDay={onDay}
                   onUp={i > 0 ? () => swap(x, items[i - 1]) : undefined}
                   onDown={i < items.length - 1 ? () => swap(x, items[i + 1]) : undefined}
                 />
@@ -576,7 +586,10 @@ function DayEditor({
               placeholder="Add an exercise"
               aria-label={`Add an exercise to ${day.name}`}
               value={adding}
-              onChange={(e) => setAdding(e.target.value)}
+              onChange={(e) => {
+                setAdding(e.target.value);
+                setRepeat(null);
+              }}
             />
             <datalist id={listId}>
               {library.map((e) => (
@@ -587,6 +600,11 @@ function DayEditor({
               Add
             </Button>
           </form>
+          {repeat ? (
+            <p role="alert" className="-mt-2 px-4 pb-4 text-sm text-warn">
+              {repeat} is already on {day.name}. Raise its sets instead.
+            </p>
+          ) : null}
         </>
       )}
     </Panel>
@@ -599,6 +617,7 @@ function ExerciseEditor({
   run,
   notify,
   dayName,
+  onDay,
   onUp,
   onDown,
 }: {
@@ -607,6 +626,8 @@ function ExerciseEditor({
   run: Run;
   notify: Notify;
   dayName: string;
+  /** The exercise of that name already on this day, if there is one. */
+  onDay: (name: string) => string | undefined;
   onUp?: () => void;
   onDown?: () => void;
 }) {
@@ -619,16 +640,19 @@ function ExerciseEditor({
   const wanted = newName.trim();
   // Typing the name of another exercise you have switches this slot to it, history and all.
   const existing = library.find((e) => e.id !== item.exercise_id && e.name.toLowerCase() === wanted.toLowerCase());
+  const repeats = !!existing && !!onDay(existing.name);
   const stopRenaming = () => {
     setNewName(name);
     setRenaming(false);
   };
 
   function rename() {
+    if (repeats) return;
     setRenaming(false);
     if (!wanted || wanted === name) return setNewName(name);
     run(async () => {
       if (existing) {
+        await notOnDay(item.routine_day_id, existing.id, item.id);
         unwrap(await supabase.from("routine_day_exercises").update({ exercise_id: existing.id }).eq("id", item.id).select("id"));
       } else {
         unwrap(await supabase.from("exercises").update({ name: wanted }).eq("id", item.exercise_id).select("id"));
@@ -675,15 +699,17 @@ function ExerciseEditor({
             onKeyDown={(e) => e.key === "Escape" && stopRenaming()}
           />
           <p className="text-xs text-ink-3">
-            {existing
-              ? `Switches this to ${existing.name}, which you already have, along with its history.`
-              : "Renames it on every day it's on. Its logged sets stay with it."}
+            {repeats
+              ? `${existing.name} is already on ${dayName}. Raise its sets instead.`
+              : existing
+                ? `Switches this to ${existing.name}, which you already have, along with its history.`
+                : "Renames it on every day it's on. Its logged sets stay with it."}
           </p>
           <div className="flex justify-end gap-2">
             <Button size="sm" onClick={stopRenaming}>
               Cancel
             </Button>
-            <Button size="sm" type="submit" variant="primary" disabled={!wanted}>
+            <Button size="sm" type="submit" variant="primary" disabled={!wanted || repeats}>
               Save
             </Button>
           </div>
@@ -708,7 +734,7 @@ function ExerciseEditor({
               run(async () => {
                 unwrap(await supabase.from("routine_day_exercises").delete().eq("id", item.id).select("id"));
                 notify(`Removed ${name} from ${dayName}`, async () => {
-                  unwrap(await supabase.from("routine_day_exercises").insert(slotRow(item)).select("id"));
+                  unwrap(await supabase.from("routine_day_exercises").upsert(slotRow(item), { onConflict: "id" }).select("id"));
                 });
               })
             }

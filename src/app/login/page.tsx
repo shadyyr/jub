@@ -66,6 +66,12 @@ export default function LoginPage() {
         ? await supabase.auth.signInWithPassword({ email, password })
         : await supabase.auth.signUp({ email, password, options: { emailRedirectTo: window.location.origin } });
     setBusy(false);
+    // This page stays in memory after sign-in and would come back filled in after signing out.
+    if (!res.error) {
+      setPassword("");
+      setConfirm("");
+      if (res.data.session) setEmail("");
+    }
     if (res.error) {
       setError(
         mode === "in" && /invalid login/i.test(res.error.message)

@@ -10,10 +10,11 @@ import { Button, ErrorNote, LinkButton, PageHeader, Panel, Segmented, SkeletonRo
 import { UndoToast, type Toast } from "@/components/undo-toast";
 import { WeightChart, type ChartPoint } from "@/components/weight-chart";
 import { addDays, dateRange, dayLabel, num, shortDate, weekNumber, ymd } from "@/lib/format";
-import { HISTORY_LIMIT, isSkippedDay, useExercises, useProfile, useWorkoutHistory } from "@/lib/hooks";
+import { HISTORY_LIMIT, fetchWorkout, isSkippedDay, useExercises, useProfile, useWorkoutHistory } from "@/lib/hooks";
 import { sumNutrients, type Nutrients } from "@/lib/nutrients";
 import { supabase, unwrap } from "@/lib/supabase";
-import type { HistorySession } from "@/lib/types";
+import { forgetUnsaved, sendUnsaved } from "@/lib/unsaved";
+import type { HistorySession, RecentSession } from "@/lib/types";
 
 export default function HistoryPage() {
   return (
@@ -116,65 +117,89 @@ function Weeks() {
   const qc = useQueryClient();
   const [toast, setToast] = useState<Toast | null>(null);
   const [confirming, setConfirming] = useState<HistorySession | null>(null);
-  const refresh = () =>
-    Promise.all([
+  const refresh = (sessionId: string) => {
+    // Workout keeps its own copy of what is logged, which is now out of date.
+    qc.removeQueries({ queryKey: ["sets", sessionId] });
+    qc.removeQueries({ queryKey: ["status", sessionId] });
+    return Promise.all([
       qc.invalidateQueries({ queryKey: ["history"] }),
       qc.invalidateQueries({ queryKey: ["last"] }),
       qc.invalidateQueries({ queryKey: ["sessions-recent"] }),
     ]);
-
-  /** Puts a deleted day back exactly as it was. */
-  const restoreDay = async (s: HistorySession) => {
-    await must(supabase.from("workout_sessions").insert(sessionRow(s)));
-    if (s.set_logs.length) await must(supabase.from("set_logs").insert(setRows(s)));
-    if (s.session_exercise_status.length) await must(supabase.from("session_exercise_status").insert(statusRows(s)));
+  };
+  const deleteDay = async (id: string) => {
+    await must(supabase.from("workout_sessions").delete().eq("id", id));
+    forgetUnsaved(id);
+    qc.setQueryData<RecentSession[]>(["sessions-recent"], (old) => old?.filter((s) => s.id !== id));
+  };
+  /** The workout as it is now: the list may be behind, and what it misses could not be undone. */
+  const latest = async (id: string) => {
+    await sendUnsaved();
+    const s = await fetchWorkout(id);
+    if (!s) {
+      await refresh(id);
+      throw new Error("That workout has already been deleted.");
+    }
+    return s;
   };
 
+  // Each step of an undo can be repeated, so one that fails partway can be tried again.
+  const restoreRows = async (s: HistorySession, exerciseId?: string) => {
+    const sets = setRows(s, exerciseId);
+    const statuses = statusRows(s, exerciseId);
+    if (sets.length) await must(supabase.from("set_logs").upsert(sets, { onConflict: "session_id,exercise_id,set_number" }));
+    if (statuses.length) await must(supabase.from("session_exercise_status").upsert(statuses, { onConflict: "session_id,exercise_id" }));
+  };
+  /** Puts a deleted day back exactly as it was. */
+  const restoreDay = async (s: HistorySession) => {
+    await must(supabase.from("workout_sessions").upsert(sessionRow(s), { onConflict: "id" }));
+    await restoreRows(s);
+  };
+
+  // Not repeated automatically: a second go would note what is left, not what was there, for the undo.
   const removeExercise = useMutation({
-    mutationFn: async ({ session, exerciseId, name }: { session: HistorySession; exerciseId: string; name: string }) => {
+    retry: 0,
+    mutationFn: async ({ id, exerciseId, name }: { id: string; exerciseId: string; name: string }) => {
+      const session = await latest(id);
       const others = new Set(
         [...session.set_logs, ...session.session_exercise_status].map((x) => x.exercise_id).filter((id) => id !== exerciseId),
       );
       // Removing the last exercise leaves an empty day, so the day goes too.
       const emptiesDay = others.size === 0;
       if (emptiesDay) {
-        await must(supabase.from("workout_sessions").delete().eq("id", session.id));
+        await deleteDay(session.id);
       } else {
         await must(supabase.from("set_logs").delete().eq("session_id", session.id).eq("exercise_id", exerciseId));
         await must(supabase.from("session_exercise_status").delete().eq("session_id", session.id).eq("exercise_id", exerciseId));
+        forgetUnsaved(session.id, exerciseId);
       }
-      await refresh();
+      await refresh(session.id);
       setToast({
         id: Date.now(),
         message: emptiesDay
           ? `${name} removed. ${session.day_name} had nothing left, so the day was removed too.`
           : `${name} removed from ${session.day_name}.`,
         undo: async () => {
-          if (emptiesDay) {
-            await restoreDay(session);
-          } else {
-            const sets = setRows(session, exerciseId);
-            const statuses = statusRows(session, exerciseId);
-            if (sets.length) await must(supabase.from("set_logs").insert(sets));
-            if (statuses.length) await must(supabase.from("session_exercise_status").insert(statuses));
-          }
-          await refresh();
+          await (emptiesDay ? restoreDay(session) : restoreRows(session, exerciseId));
+          await refresh(session.id);
         },
       });
     },
   });
 
   const removeDay = useMutation({
-    mutationFn: async (session: HistorySession) => {
-      await must(supabase.from("workout_sessions").delete().eq("id", session.id));
-      await refresh();
+    retry: 0,
+    mutationFn: async (id: string) => {
+      const session = await latest(id);
+      await deleteDay(id);
+      await refresh(id);
       setConfirming(null);
       setToast({
         id: Date.now(),
         message: `${session.day_name} on ${shortDate(session.session_date)} deleted.`,
         undo: async () => {
           await restoreDay(session);
-          await refresh();
+          await refresh(id);
         },
       });
     },
@@ -194,7 +219,7 @@ function Weeks() {
           setConfirming(null);
           removeDay.reset();
         }}
-        onConfirm={() => confirming && removeDay.mutate(confirming)}
+        onConfirm={() => confirming && removeDay.mutate(confirming.id)}
       />
     </>
   );
@@ -253,7 +278,7 @@ function Weeks() {
                   key={s.id}
                   session={s}
                   busy={removeExercise.isPending}
-                  onRemoveExercise={(exerciseId, name) => removeExercise.mutate({ session: s, exerciseId, name })}
+                  onRemoveExercise={(exerciseId, name) => removeExercise.mutate({ id: s.id, exerciseId, name })}
                   onRemoveDay={() => setConfirming(s)}
                 />
               ))}

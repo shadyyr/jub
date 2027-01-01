@@ -86,8 +86,14 @@ const LABEL_UNITS: [RegExp, UnitDef["id"]][] = [
   [/^(pts?|pints?)$/, "pt"],
 ];
 
-function parseNumber(s: string): number | null {
+/** A comma before exactly three digits groups thousands ("1,360 g"); otherwise it is a decimal ("1,5 l"). */
+const THOUSANDS = /^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/;
+
+function parseNumber(s: string, unit: UnitDef["id"]): number | null {
   const t = s.trim();
+  // Nobody labels a pack in thousands of these, so "1,500 l" is a litre and a half.
+  const large = ["l", "gal", "qt", "pt", "lb"].includes(unit);
+  if (!large && THOUSANDS.test(t)) return Number(t.replace(/,/g, ""));
   const frac = t.match(/^(\d+)\s+(\d+)\/(\d+)$/) ?? t.match(/^()(\d+)\/(\d+)$/);
   if (frac) return Number(frac[1] || 0) + Number(frac[2]) / Number(frac[3]);
   const n = Number(t.replace(",", "."));
@@ -98,12 +104,12 @@ export function measureFromLabel(label: string): Measure | null {
   // Two-word units become one word so the reader below sees them whole.
   const text = label.toLowerCase().replace(/fl\.?\s*oz\.?|fluid\s*ounces?/g, "floz");
   // A metric amount in brackets is the most exact: "1 cup (240 ml)".
-  const candidates = [...text.matchAll(/(\d+(?:[.,]\d+)?(?:\s+\d+\/\d+)?|\d+\/\d+)\s*([a-z][a-z.\s]*?[a-z.]?)(?=$|[\s)(,;])/g)];
+  const candidates = [...text.matchAll(/([1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?(?!\d)|\d+(?:[.,]\d+)?(?:\s+\d+\/\d+)?|\d+\/\d+)\s*([a-z][a-z.\s]*?[a-z.]?)(?=$|[\s)(,;])/g)];
   let best: Measure | null = null;
   for (const m of candidates) {
-    const amount = parseNumber(m[1]);
     const word = m[2].trim();
     const hit = LABEL_UNITS.find(([re]) => re.test(word));
+    const amount = hit ? parseNumber(m[1], hit[1]) : null;
     if (!amount || !hit) continue;
     const u = byId.get(hit[1])!;
     const measure: Measure = { amount: amount * u.size, unit: u.base };
