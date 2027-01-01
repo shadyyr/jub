@@ -4,7 +4,8 @@ import { parseYmd, typedNumber, ymd } from "./format";
 // Expected shape, as in a typical lifting sheet:
 //   push                |          | week 1  | week 2  | ...
 //   flat dumbbell press | 2 x 8-12 | 35 x 12 | 40 x 12 | ...
-// A row with only a name starts a new day. The grid can come from pasted cells or
+// A row with only a name starts a new day. Further headings lower down with other weeks carry on
+// the same days, and a "Day" column beside the exercise names works too. The grid can come from pasted cells or
 // from a screenshot; both go through the same reading rules.
 
 export type Grid = string[][];
@@ -12,6 +13,9 @@ export type Grid = string[][];
 export type Target = { sets: number; repMin: number; repMax: number | null; toFailure: boolean };
 
 export type LoggedSet = { weight: number; reps: number };
+
+/** What weights without a unit are in. Everything is saved in pounds. */
+export type Unit = "lb" | "kg";
 
 export type CellRead =
   | { kind: "empty" }
@@ -43,8 +47,7 @@ export type Sheet = {
   /** One per row, decided when the sheet is first read and only changed by the user after that. */
   roles: Role[];
   weeks: Week[];
-  /** One per row: a day's own dates, week by week, where its heading row gives them. */
-  ownDates: ((string | null)[] | null)[];
+  unit: Unit;
   /** Names of columns that are not brought in. */
   droppedCols: string[];
 };
@@ -122,8 +125,16 @@ export function parseTarget(raw: string): Target | null {
   };
 }
 
+const LB_PER_KG = 2.20462;
+
+type ReadSet = LoggedSet & {
+  plates: boolean;
+  /** A small whole number with no unit, so "3 x 10" could as well mean three sets of ten. */
+  vague: boolean;
+};
+
 /** Reads one set: a weight, "x", then the reps. Anything else is null rather than a guess. */
-function parseSet(text: string, plateLb: number): (LoggedSet & { plates: boolean }) | null {
+function parseSet(text: string, plateLb: number, unit: Unit): ReadSet | null {
   const parts = clean(text)
     .split("x")
     .map((p) => p.trim());
@@ -135,29 +146,37 @@ function parseSet(text: string, plateLb: number): (LoggedSet & { plates: boolean
   const repText = parts[1].match(/^(\d+)(?:\s*reps?)?$/);
   if (!repText) return null;
   const reps = Number(repText[1]);
-  let weight = 0;
+  let lb = 0;
+  let kg = 0;
   let plates = false;
   for (const term of parts[0].split("+").map((t) => t.trim())) {
     if (/^(bw|bodyweight|body weight)$/.test(term)) continue;
-    const m = term.match(/^(\d[\d.,]*|\.\d+)\s*(p|lbs?)?$/);
+    const m = term.match(/^(\d[\d.,]*|\.\d+)\s*(p|lbs?|kgs?)?$/);
     const n = m ? typedNumber(m[1]) : NaN;
     if (!Number.isFinite(n)) return null;
-    weight += m![2] === "p" ? n * plateLb : n;
-    if (m![2] === "p") plates = true;
+    if (m![2] === "p") {
+      lb += n * plateLb;
+      plates = true;
+    } else if (m![2] ? m![2].startsWith("kg") : unit === "kg") kg += n;
+    else lb += n;
   }
+  const weight = kg ? Math.round((kg * LB_PER_KG + lb) * 2) / 2 : lb;
   if (reps > 200 || weight > 5000) return null;
-  return { weight, reps, plates };
+  return { weight, reps, plates, vague: /^[1-5]$/.test(parts[0]) };
 }
 
 /**
  * Reads one logged cell such as "35 x 12", "1p + 25 x 12", "BW x 10" or "injury". A cell may hold
- * several sets, split by line breaks, semicolons or commas. `plateLb` is what one "p" counts for.
+ * several sets, split by line breaks, semicolons or commas. `plateLb` is what one "p" counts for,
+ * and `target` what the row aims for, since a cell repeating it is a plan and not a logged set.
  */
-export function parseCell(raw: string, plateLb: number): CellRead {
+export function parseCell(raw: string, plateLb: number, unit: Unit = "lb", target: Target | null = null): CellRead {
   const s = clean(raw);
   // A lone dash is how people write "nothing here".
   if (s === "" || s === "-") return { kind: "empty" };
   if (/^(injury|injured|hurt)$/.test(s)) return { kind: "injury" };
+  const plan = target && parseTarget(s);
+  if (plan && plan.sets === target.sets && (plan.repMin === target.repMin || plan.repMin === target.repMax)) return { kind: "unreadable" };
   const sets: LoggedSet[] = [];
   let plates = false;
   for (const line of raw.split(/[\n;]/)) {
@@ -166,8 +185,8 @@ export function parseCell(raw: string, plateLb: number): CellRead {
     for (const piece of line.split(",")) {
       pending = pending ? `${pending},${piece}` : piece;
       if (!/x\s*\d+(\s*reps?)?\s*$/.test(clean(pending))) continue;
-      const set = parseSet(pending, plateLb);
-      if (!set) return { kind: "unreadable" };
+      const set = parseSet(pending, plateLb, unit);
+      if (!set || set.vague) return { kind: "unreadable" };
       sets.push({ weight: set.weight, reps: set.reps });
       plates ||= set.plates;
       pending = "";
@@ -179,9 +198,12 @@ export function parseCell(raw: string, plateLb: number): CellRead {
 
 // --- Reading headings -------------------------------------------------------------
 
+/** A heading without the unit it may carry, as in "Week 3 (kg)". */
+const heading = (s: string) => clean(s).replace(/[\s,-]*\(?\b(?:kgs?|lbs?|kilos?|pounds?)\b\)?\s*$/, "");
+
 /** "Week 3", "wk 3", "W3" or "Week 3 (Jan 5)". */
 function weekHeading(s: string): { number: number; rest: string } | null {
-  const m = clean(s).match(/^(?:week|wk|w)\.?\s*#?(\d{1,3})(?![\d/]|\s*-\s*\d)(.*)$/);
+  const m = heading(s).match(/^(?:week|wk|w)\.?\s*#?(\d{1,3})(?![\d/]|\s*-\s*\d)(.*)$/);
   return m ? { number: Number(m[1]), rest: m[2].replace(/^[\s:(-]+|[\s)]+$/g, "") } : null;
 }
 
@@ -192,7 +214,8 @@ const MONTH = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(?:uary|ruary|ch
 type DateText = { year: number | null; readings: { month: number; day: number }[]; monthFirst: boolean };
 
 function dateHeading(s: string): DateText | null {
-  const text = clean(s)
+  const text = heading(s)
+    .replace(/^(?:(?:week|wk|w)\s*(?:of|starting|beginning|commencing|from)|w\/c|starting)[\s:]+/, "")
     .replace(/^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+/, "")
     // "Jan 5 - Jan 11" is the week that starts on Jan 5.
     .replace(/\s+(-|to)\s+.*$/, "");
@@ -201,7 +224,7 @@ function dateHeading(s: string): DateText | null {
     month >= 1 && month <= 12 && day >= 1 && day <= 31 ? { year: y, readings: [{ month, day }], monthFirst: true } : null;
   let m = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
   if (m) return one(Number(m[1]), Number(m[2]), Number(m[3]));
-  m = text.match(new RegExp(`^${MONTH}[\\s-]*(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(\\d{4}))?$`));
+  m = text.match(new RegExp(`^${MONTH}[\\s-]*(\\d{1,2})(?:st|nd|rd|th)?(?:-\\d{1,2})?(?:,?\\s*(\\d{4}))?$`));
   if (m) return one(year(m[3]), MONTHS.indexOf(m[1]) + 1, Number(m[2]));
   m = text.match(new RegExp(`^(\\d{1,2})(?:st|nd|rd|th)?[\\s-]*${MONTH}(?:[,\\s-]*(\\d{4}|\\d{2}))?$`));
   if (m) return one(year(m[3]), MONTHS.indexOf(m[2]) + 1, Number(m[1]));
@@ -221,22 +244,22 @@ export const daysBetween = (a: string, b: string) => Math.round((parseYmd(b).get
 function resolveDates(heads: DateText[], today: string): string[] {
   const at = (year: number, r: { month: number; day: number }) => ymd(new Date(year, r.month - 1, r.day));
   const thisYear = Number(today.slice(0, 4));
+  const known = heads.findIndex((h) => h.year);
   const read = (dayFirst: boolean) => {
-    const out: string[] = [];
-    for (const h of heads) {
-      const r = (dayFirst && h.monthFirst ? h.readings[1] : undefined) ?? h.readings[0];
-      if (h.year) {
-        out.push(at(h.year, r));
-        continue;
-      }
-      // With no year written, each date is taken as the one nearest to its neighbour.
-      const near = out[out.length - 1];
-      const years = near ? [-1, 0, 1].map((n) => Number(near.slice(0, 4)) + n) : [thisYear];
-      const options = years.map((y) => at(y, r));
-      out.push(near ? options.reduce((a, b) => (Math.abs(daysBetween(near, b)) < Math.abs(daysBetween(near, a)) ? b : a)) : options[0]);
-    }
-    // The sheet is a record of the past, so it starts on or before today.
-    if (heads.every((h) => !h.year)) {
+    const parts = heads.map((h) => (dayFirst && h.monthFirst ? h.readings[1] : undefined) ?? h.readings[0]);
+    const out: string[] = Array(heads.length).fill("");
+    // Starting from a date that has its year, each of the others is the one nearest to its neighbour.
+    const fill = (i: number, near: string) => {
+      const year = heads[i].year;
+      const years = year ? [year] : near ? [-1, 0, 1].map((n) => Number(near.slice(0, 4)) + n) : [thisYear];
+      const options = years.map((y) => at(y, parts[i]));
+      out[i] = near ? options.reduce((a, b) => (Math.abs(daysBetween(near, b)) < Math.abs(daysBetween(near, a)) ? b : a)) : options[0];
+    };
+    const from = Math.max(0, known);
+    for (let i = from; i < heads.length; i++) fill(i, i === from ? "" : out[i - 1]);
+    for (let i = from - 1; i >= 0; i--) fill(i, out[i + 1]);
+    // With no year anywhere, the sheet is a record of the past, so it starts on or before today.
+    if (known < 0) {
       const firstDate = out.reduce((a, b) => (a < b ? a : b));
       if (firstDate > today) return out.map((d) => at(Number(d.slice(0, 4)) - 1, { month: Number(d.slice(5, 7)), day: Number(d.slice(8)) }));
     }
@@ -253,144 +276,367 @@ function resolveDates(heads: DateText[], today: string): string[] {
 
 // --- Laying the sheet out ---------------------------------------------------------
 
-const REST = /^(?:day\s*\d+\s*[-:]?\s*)?(?:rest|off|day off)(?:\s*days?)?(?:\s*[-:(/].*)?$/;
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const WEEKDAY = "(?:sun|mon|tue|tues|wed|weds|thu|thur|thurs|fri|sat|sunday|monday|tuesday|wednesday|thursday|friday|saturday)";
+
+/** The weekday a day is named after, as in "Monday - Push" or "Push (Mon)", 0 for Sunday. */
+export function weekdayOf(name: string): number | null {
+  const s = clean(name);
+  const found = [
+    ...(s.match(new RegExp(`^${WEEKDAY}\\b`)) ?? []),
+    ...(s.match(new RegExp(`\\(${WEEKDAY}\\)`)) ?? []),
+    ...(s.match(new RegExp(`\\b(?:${WEEKDAYS.join("|")})\\b`, "g")) ?? []),
+  ].map((x) => WEEKDAYS.findIndex((d) => d.startsWith(x.replace(/\W/g, "").slice(0, 3))));
+  // "Mon/Thu" is two days, so it says nothing about where one of them goes.
+  return new Set(found).size === 1 && !new RegExp(`^${WEEKDAY}\\s*(?:[/&+,]|and)\\s*${WEEKDAY}\\b`).test(s) ? found[0] : null;
+}
+
+const REST = new RegExp(`^(?:(?:${WEEKDAY}|day\\s*\\d+)[\\s\\-:,.(]*)?(?:rest|off|day off)(?:\\s*days?)?\\)?(?:\\s*[-:(/](?!.*(?:\\d|between|sets?\\b)).*)?$`);
+/** Words that title a column and are never the name of a day or exercise. */
 const TITLE = /^(exercises?|movements?|lifts?|names?|workouts?|days?|date|weeks?)$/;
-const isSets = (s: string) => parseCell(s, 45).kind === "sets";
+const COLUMN = /^(#|sets?|reps?|rep range|sets?\s*[x/&]\s*reps?|sets and reps|target|goal|weight|load|notes?|rpe|rir)$/;
+/** Titles of a column that says which day, week or date the exercises beside it belong to. */
+const GROUP_TITLE = /^(?:(?:training|workout)\s*)?(?:days?|workouts?|splits?|sessions?|routines?|dates?|weeks?|wks?|groups?|muscles?(?:\s*groups?)?)$/;
+const EXERCISE_TITLE = /^(exercises?|movements?|lifts?)(\s*names?)?$/;
+/** A remark among the exercises rather than the start of a day. */
+const REMARK = /^[(*"]|^(?:super ?sets?|giant ?sets?|tri ?sets?|circuit|warm[- ]?up|cool ?down|notes?|tips?|finisher|rest)\b/;
+/** Something done on a day of its own that is rarely logged as sets. */
+const ACTIVITY = new RegExp(`^(?:${WEEKDAY}\\b|day\\s*\\d+|cardio|conditioning|mobility|stretch|yoga|pilates|hiit|run|walk|swim|bike|cycl|row(?:ing)?\\b|hike|sports?|active)`);
+const setHeading = (s: string) => /^set\s*#?\s*\d+$/.test(heading(s));
+const isSets = (s: string) => {
+  const read = parseCell(s, 45);
+  return read.kind === "sets" || !!parseTarget(s);
+};
 
 /** The spreadsheet's own letter for a column. */
 const letter = (c: number): string => (c >= 26 ? letter(Math.floor(c / 26) - 1) : "") + String.fromCharCode(65 + (c % 26));
 
-/** Finds the weeks, the target and the names in a grid, and decides what each row is. */
-export function readSheet(grid: Grid, today: string = ymd()): Sheet {
+/**
+ * Puts the exercise names first. Columns before them, such as "Day" or "Week", are said once and
+ * hold for the rows below, so each new value becomes a row of its own. `from` is where each
+ * remaining column was in the sheet, and `dropped` names columns of something else, like an order.
+ */
+function namesFirst(grid: Grid): { rows: Grid; from: number[]; dropped: string[] } {
   const width = Math.max(0, ...grid.map((r) => r.length));
-  const at = (r: number, c: number) => (grid[r]?.[c] ?? "").trim();
-  const used = (c: number) => grid.some((_, r) => at(r, c) !== "");
-  const nameCol = Math.max(0, Array.from({ length: width }, (_, c) => c).findIndex(used));
-  const cols = Array.from({ length: width }, (_, c) => c).filter((c) => c > nameCol && used(c));
+  const used = Array.from({ length: width }, (_, c) => c).filter((c) => grid.some((r) => (r[c] ?? "").trim() !== ""));
+  const titled = grid.findIndex((r) => r.some((c) => EXERCISE_TITLE.test(heading(c))));
+  const named = titled >= 0 && !grid.slice(0, titled).some((r) => r.some(isSets)) ? grid[titled].findIndex((c) => EXERCISE_TITLE.test(heading(c))) : -1;
+  const nameCol = named >= 0 ? named : (used[0] ?? 0);
+  const left = used.filter((c) => c < nameCol);
+  const before = left.filter((c) => {
+    const title = heading(grid[titled][c] ?? "");
+    if (title) return GROUP_TITLE.test(title);
+    return grid.slice(titled + 1).some((r) => /[a-z]{3}/i.test(r[c] ?? "") || dateHeading(r[c] ?? ""));
+  });
+  const dropped = left.filter((c) => !before.includes(c)).map((c) => (grid[titled][c] ?? "").trim() || `column ${letter(c)}`);
+  const from = [nameCol, ...used.filter((c) => c > nameCol)];
+  const rows: Grid = [];
+  const now = new Map<number, string>();
+  grid.forEach((row, r) => {
+    const at = (c: number) => (row[c] ?? "").trim();
+    let day = "";
+    for (const c of before) {
+      const value = at(c);
+      if (r <= titled || value === "") {
+        // A title above the table may sit in one of these columns.
+        if (r < titled && value && !at(nameCol)) rows.push([value, ...from.slice(1).map(() => "")]);
+        continue;
+      }
+      if (EXERCISE_TITLE.test(heading(at(nameCol))) || clean(value) === now.get(c)) continue;
+      now.set(c, clean(value));
+      before.filter((x) => x > c).forEach((x) => now.delete(x));
+      const isWeek = /^(week|wk)s?$/.test(heading(grid[titled][c])) && /^\d+$/.test(value);
+      rows.push([isWeek ? `Week ${value}` : value, ...from.slice(1).map(() => "")]);
+      day = value;
+    }
+    // "Tuesday" beside "Rest" is one rest day and not a day with a rest day after it.
+    if (day && REST.test(clean(at(nameCol)))) rows[rows.length - 1][0] = `${day} - ${at(nameCol)}`;
+    else rows.push(from.map(at));
+  });
+  return { rows, from, dropped };
+}
 
-  // The heading row is the one that labels the most weeks. With no week headings it may hold dates,
-  // or plain 1, 2, 3, but only above the first logged set.
-  let headRow = -1;
-  let found: { col: number; week: Week }[] = [];
-  const droppedCols: string[] = [];
-  const weekCols = grid.map((_, r) => cols.filter((c) => weekHeading(at(r, c))));
-  const most = Math.max(0, ...weekCols.map((x) => x.length));
-  if (most > 0) {
-    headRow = weekCols.findIndex((x) => x.length === most);
-    const heads = weekCols[headRow].map((c) => ({ col: c, ...weekHeading(at(headRow, c))! }));
-    const dated = heads.map((h) => dateHeading(h.rest));
-    const dates = dated.every((d) => d) ? resolveDates(dated as DateText[], today) : null;
-    found = heads.map((h, i) => ({ col: h.col, week: { label: at(headRow, h.col), number: h.number, date: dates?.[i] ?? null } }));
-  } else {
-    for (let r = 0; r < grid.length && !cols.some((c) => isSets(at(r, c)) || parseTarget(at(r, c))); r++) {
-      const dateCols = cols.filter((c) => dateHeading(at(r, c)));
-      const plain = cols.filter((c) => /^\d{1,2}$/.test(at(r, c)));
-      if (dateCols.length) {
-        const dates = resolveDates(dateCols.map((c) => dateHeading(at(r, c))!), today);
-        found = dateCols.map((c, i) => ({ col: c, week: { label: at(r, c), number: i + 1, date: dates[i] } }));
-      } else if (plain.length > 1 && plain.every((c, i) => Number(at(r, c)) === i + 1)) {
-        found = plain.map((c, i) => ({ col: c, week: { label: `Week ${i + 1}`, number: i + 1, date: null } }));
-      } else continue;
-      headRow = r;
-      break;
+/** Which week each group of columns holds, from one heading row until the next. */
+type Columns = { week: number; cols: number[] }[];
+type Row = { role: Role; name: string; target: string; logged: Map<number, string>; part: number };
+/** A day, or the rows before the first one. */
+type Block = { weeks: Set<number>; rows: Row[] };
+
+/** Finds the weeks, the targets and the names in a grid, and decides what each row is. */
+export function readSheet(raw: Grid, today: string = ymd()): Sheet {
+  const { rows: grid, from, dropped } = namesFirst(raw);
+  const at = (r: number, c: number) => grid[r]?.[c] ?? "";
+  const cols = from.map((_, c) => c).slice(1);
+  const rowsWhere = (test: (r: number) => boolean) => grid.map((_, r) => r).filter(test);
+  const hasSets = grid.map((_, r) => cols.some((c) => isSets(at(r, c))));
+  const firstSets = hasSets.includes(true) ? hasSets.indexOf(true) : grid.length;
+  const blank = (r: number) => cols.every((c) => at(r, c) === "");
+
+  // --- Which rows are headings, and for which weeks.
+  type Entry = { col: number; label: string; number: number | null; date: DateText | null };
+  const entriesOf = (r: number): Entry[] =>
+    hasSets[r]
+      ? []
+      : cols.flatMap((col) => {
+          const week = weekHeading(at(r, col));
+          const date = dateHeading(week ? week.rest : at(r, col));
+          return week || date ? [{ col, label: at(r, col), number: week?.number ?? null, date }] : [];
+        });
+  const all = grid.map((_, r) => entriesOf(r));
+  const numbered = all.some((es) => es.some((e) => e.number != null));
+  const heads = new Map<number, Entry[]>();
+  let headings = rowsWhere((r) => all[r].some((e) => (numbered ? e.number != null : e.date)));
+  if (numbered) headings.forEach((r) => heads.set(r, all[r].filter((e) => e.number != null)));
+  else {
+    headings = headings.filter((r) => {
+      if (r < firstSets) return true;
+      // Lower down, every cell under a dated column has to be a date: "12/10" can also be reps.
+      const first = headings[0] < firstSets ? all[headings[0]] : [];
+      return first.length > 0 && all[r].length * 2 >= first.length && cols.every((c) => at(r, c) === "" || all[r].some((e) => e.col === c) || COLUMN.test(heading(at(r, c))));
+    });
+    headings.forEach((r) => heads.set(r, all[r]));
+  }
+  // Above the table, a title may hold a date too. The real headings are the fullest row.
+  const top = headings.filter((r) => r < firstSets);
+  const fullest = Math.max(0, ...top.map((r) => heads.get(r)!.length));
+  for (const r of top) if (heads.get(r)!.length < fullest) heads.delete(r);
+  if (top.length > 1 && fullest === 1) top.slice(0, -1).forEach((r) => !grid[r][0] || blank(r) || heads.delete(r));
+  headings = headings.filter((r) => heads.has(r));
+  const dateRows = new Set<number>();
+  if (numbered) {
+    // "Week 1, Week 2" with a row of dates right under or over it.
+    for (const r of headings) {
+      for (const near of [r + 1, r - 1]) {
+        const own = heads.get(r)!;
+        const dates = own.map((e) => all[near]?.find((x) => x.col === e.col && x.number == null)?.date ?? null);
+        if (own.every((e) => !e.date) && dates.every((d) => d)) {
+          heads.set(r, own.map((e, i) => ({ ...e, date: dates[i] })));
+          dateRows.add(near);
+        }
+      }
     }
   }
-  const title = (c: number) => (headRow >= 0 ? clean(at(headRow, c)) : "");
 
-  // The target is the remaining column that reads most like "3 x 8-12". A sheet may have none.
-  const weekSet = new Set(found.map((f) => f.col));
-  const spare = cols.filter((c) => !weekSet.has(c));
+  // With no weeks across the top they may run down the side, or the columns may be plain 1, 2, 3.
+  const subheading = (r: number) => !blank(r) && cols.every((c) => at(r, c) === "" || setHeading(at(r, c)) || COLUMN.test(heading(at(r, c))) || TITLE.test(heading(at(r, c))));
+  const side = new Map<number, Entry>();
+  let plain = -1;
+  if (!headings.length) {
+    for (const r of rowsWhere((x) => (blank(x) || subheading(x)) && at(x, 0) !== "")) {
+      const week = weekHeading(at(r, 0));
+      const date = dateHeading(week ? week.rest : at(r, 0));
+      if (week || date) side.set(r, { col: 0, label: at(r, 0), number: week?.number ?? null, date });
+    }
+    if ([...side.values()].some((e) => e.number != null)) for (const [r, e] of side) if (e.number == null) side.delete(r);
+    if (!side.size) {
+      plain = grid.slice(0, firstSets).findIndex((_, r) => {
+        const nums = cols.filter((c) => /^\d{1,2}$/.test(at(r, c)));
+        return nums.length > 1 && nums.every((c, i) => Number(at(r, c)) === i + 1);
+      });
+    }
+  }
+  const titleRow = headings[0] ?? (plain >= 0 ? plain : grid.findIndex((_, r) => subheading(r)));
+  const title = (c: number) => (titleRow >= 0 ? heading(at(titleRow, c)) : "");
+
+  // --- The target: the column outside the weeks that reads most like "3 x 8-12". There may be none.
+  const inWeeks = new Set([...headings.flatMap((r) => heads.get(r)!.map((e) => e.col)), ...(plain >= 0 ? cols.filter((c) => /^\d{1,2}$/.test(at(plain, c))) : [])]);
+  const setRow = grid.findIndex((_, r) => cols.some((c) => setHeading(at(r, c))) && subheading(r));
+  const spare = cols.filter((c) => !inWeeks.has(c) && !(setRow >= 0 && setHeading(at(setRow, c))));
   const score = (c: number) => grid.filter((_, r) => parseTarget(at(r, c))).length;
-  const setsCol = spare.find((c) => /^sets?$/.test(title(c))) ?? -1;
+  const setsCol = spare.find((c) => title(c) === "sets") ?? -1;
   const repsCol = spare.find((c) => /^rep(s|etitions)?( range)?$/.test(title(c))) ?? -1;
+  const splitTarget = setsCol >= 0 && repsCol >= 0;
   let targetCol = -1;
-  if (found.length) {
+  if (inWeeks.size) {
     for (const c of spare) if (score(c) > (targetCol < 0 ? 0 : score(targetCol))) targetCol = c;
-    if (targetCol < 0) targetCol = spare.find((c) => /\b(sets?|reps?|target|goal)\b/.test(title(c))) ?? -1;
-  } else if (spare.length && score(spare[0]) * 2 >= grid.filter((_, r) => at(r, spare[0]) !== "").length) {
+    if (targetCol < 0) targetCol = spare.find((c) => /\b(sets|reps?|target|goal)\b/.test(title(c))) ?? -1;
+  } else if (spare.length && (score(spare[0]) * 2 >= grid.filter((_, r) => at(r, spare[0]) !== "" && !subheading(r)).length || /\b(sets|reps?|target|goal)\b/.test(title(spare[0])))) {
     targetCol = spare[0];
   }
-  const splitTarget = setsCol >= 0 && repsCol >= 0;
+  const isTarget = (c: number) => (splitTarget ? c === setsCol || c === repsCol : c === targetCol);
   const targetOf = (r: number) => {
     if (!splitTarget) return targetCol < 0 ? "" : at(r, targetCol);
     return at(r, setsCol) && at(r, repsCol) ? `${at(r, setsCol)} x ${at(r, repsCol)}` : at(r, setsCol) || at(r, repsCol);
   };
-  const isTarget = (c: number) => (splitTarget ? c === setsCol || c === repsCol : c === targetCol);
 
-  // With no headings at all, every other column is taken as a week, in order.
-  if (headRow < 0) {
-    found = spare.filter((c) => !isTarget(c)).map((c, i) => ({ col: c, week: { label: `Week ${i + 1}`, number: i + 1, date: null } }));
-  }
-  const byDate = found.every((f) => f.week.date);
-  found.sort((a, b) => (byDate ? a.week.date!.localeCompare(b.week.date!) : a.week.number - b.week.number) || a.col - b.col);
-  // Two columns for one week would land on the same dates, so only the first is a week.
-  const weeks = found.filter((f, i) => i === 0 || (byDate ? f.week.date !== found[i - 1].week.date : f.week.number !== found[i - 1].week.number));
-  // An unlabelled column of sets to the right of a week holds more sets of that week.
-  const extra = (c: number) => headRow >= 0 && at(headRow, c) === "" && !isTarget(c) && grid.some((_, r) => isSets(at(r, c)));
-  const colsOf = weeks.map((w) => {
-    const own = [w.col];
-    for (let i = cols.indexOf(w.col) + 1; i < cols.length && extra(cols[i]); i++) own.push(cols[i]);
-    return own;
-  });
-  for (const c of headRow < 0 ? [] : cols) {
-    if (isTarget(c) || colsOf.some((own) => own.includes(c))) continue;
-    const repeat = found.some((f) => f.col === c);
-    droppedCols.push(repeat ? `the second ${at(headRow, c)}` : at(headRow, c) || `column ${letter(c)}`);
-  }
-
-  // Headings repeated further down, as above each day, are not logged sets either. Each day of a
-  // dated sheet may carry its own dates, a few days on from the first day's.
-  const ownDate = (r: number, w: (typeof weeks)[number]) => {
-    const d = w.week.date ? dateHeading(at(r, w.col)) : null;
-    if (!d) return null;
-    const date = resolveDates([dateHeading(w.week.date!)!, d], today)[1];
-    return Math.abs(daysBetween(w.week.date!, date)) < 7 ? date : null;
+  // --- Every week in the sheet, and the columns that hold it from each heading row on.
+  const weeks: Week[] = [];
+  const sections = new Map<number, Columns>();
+  const droppedCols: string[] = [...dropped];
+  const kept = new Set<number>();
+  const addWeek = (week: Week) => {
+    const same = weeks.findIndex((w) => (week.date && w.date ? w.date === week.date : w.number === week.number));
+    return same >= 0 ? same : weeks.push(week) - 1;
   };
-  const isHeading = (r: number) => {
-    if (r === headRow) return true;
-    if (headRow < 0) return false;
-    const filled = weeks.filter((w) => at(r, w.col) !== "");
-    return filled.length > 0 && filled.every((w) => weekHeading(at(r, w.col)) || clean(at(r, w.col)) === clean(w.week.label) || ownDate(r, w));
-  };
+  const marked = headings.length ? headings.flatMap((r) => heads.get(r)!) : [...side.values()];
+  const dated = marked.length > 0 && marked.every((e) => e.date);
+  const dates = dated ? resolveDates(marked.map((e) => e.date!), today) : [];
+  const weekOf = (e: Entry) => addWeek({ label: e.label, number: e.number ?? marked.indexOf(e) + 1, date: dated ? dates[marked.indexOf(e)] : null });
+  const setCols = cols.filter((c) => !isTarget(c) && (setRow < 0 ? grid.some((_, r) => isSets(at(r, c))) : setHeading(at(setRow, c))));
+  for (const r of headings) {
+    const own: Columns = [];
+    const end = headings[headings.indexOf(r) + 1] ?? grid.length;
+    for (const e of heads.get(r)!) {
+      const week = weekOf(e);
+      if (own.some((x) => x.week === week)) {
+        droppedCols.push(`the second ${e.label}`);
+        kept.add(e.col);
+        continue;
+      }
+      const group = [e.col];
+      // An unlabelled column of sets to the right of a week holds more sets of that week.
+      for (let i = cols.indexOf(e.col) + 1; i < cols.length; i++) {
+        const c = cols[i];
+        const more = (at(r, c) === "" || setHeading(at(r, c))) && !isTarget(c) && !heads.get(r)!.some((x) => x.col === c);
+        if (!more || !grid.slice(r, end).some((row) => isSets(row[c]))) break;
+        group.push(c);
+      }
+      group.forEach((c) => kept.add(c));
+      own.push({ week, cols: group });
+    }
+    sections.set(r, own);
+  }
+  for (const [r, e] of side) sections.set(r, [{ week: weekOf(e), cols: setCols }]);
+  if (!sections.size) {
+    const week = (i: number) => addWeek({ label: `Week ${i + 1}`, number: i + 1, date: null });
+    // "Set 1, Set 2, Set 3" are the sets of one workout. With no headings at all, every column is taken as a week.
+    const groups = plain >= 0 ? [...inWeeks].map((c) => [c]) : setRow >= 0 ? [setCols] : spare.filter((c) => !isTarget(c) && !COLUMN.test(title(c))).map((c) => [c]);
+    sections.set(-1, groups.map((g, i) => ({ week: week(i), cols: g })));
+  }
+  if (!headings.length) for (const s of sections.values()) s.forEach((x) => x.cols.forEach((c) => kept.add(c)));
+  for (const c of cols) if (!kept.has(c) && !isTarget(c)) droppedCols.push((titleRow >= 0 && at(titleRow, c)) || `column ${letter(from[c])}`);
 
-  const cells: Grid = [];
-  const roles: Role[] = [];
-  const ownDates: Sheet["ownDates"] = [];
+  // A day's name may stand on the row above its headings, so the headings count from there.
+  const startsAt = new Map<number, number>();
+  for (const r of sections.keys()) {
+    let up = r - 1;
+    while (up >= 0 && at(up, 0) === "" && blank(up)) up--;
+    const generic = !side.has(r) && r >= 0 && (at(r, 0) === "" || TITLE.test(heading(at(r, 0))));
+    startsAt.set(generic && up >= 0 && blank(up) && !sections.has(up) ? up : r, r);
+  }
+
+  // --- The rows, gathered under their days.
   // Line breaks inside a cell would be lost in a text box, so several sets are shown with commas.
   const oneLine = (s: string, glue: string) => s.split("\n").map((x) => x.trim()).filter(Boolean).join(glue);
+  const blocks: Block[] = [{ weeks: new Set(), rows: [] }];
+  let block = blocks[0];
+  let part = 0;
+  let columns = sections.get(-1) ?? sections.values().next().value!;
+  const seen = new Set<number>();
+  /** The same day further down, under headings for other weeks, is the same day and not a new one. */
+  const startDay = (role: Role, name: string) => {
+    const now = columns.map((x) => x.week);
+    const same = now.length ? blocks.find((b) => b.rows[0]?.role === role && clean(b.rows[0].name) === clean(name) && !now.some((w) => b.weeks.has(w))) : undefined;
+    if (!same) blocks.push({ weeks: new Set(), rows: [{ role, name, target: "", logged: new Map(), part }] });
+    block = same ?? blocks[blocks.length - 1];
+    now.forEach((w) => block.weeks.add(w));
+  };
+  const key = (row: Row) => `${row.role} ${clean(row.name)}`;
+  let last: Row | null = null;
+
   grid.forEach((_, r) => {
-    const name = oneLine(at(r, nameCol), " ");
-    const heading = isHeading(r);
-    const logged = colsOf.map((own) => (heading ? "" : own.map((c) => oneLine(at(r, c), ", ")).filter(Boolean).join(", ")));
-    const target = heading ? "" : oneLine(targetOf(r), " ");
-    const filled = logged.filter((c) => c !== "");
-    const above = roles.findLast((x) => x !== "ignored" && x !== "heading");
-    let role: Role;
-    if (heading) role = name && !TITLE.test(clean(name)) ? (REST.test(clean(name)) ? "rest" : "day") : "heading";
-    else if (!name && !filled.length) role = target ? "ignored" : "heading";
-    else if (!name) role = above === "exercise" || above === "more" ? "more" : "exercise";
-    else if (REST.test(clean(name)) && !target && filled.every((c) => !/\d/.test(c))) role = "rest";
-    else if (filled.length || parseTarget(target) || /\d\s*(x|sets?|reps?)/.test(clean(target))) role = "exercise";
-    else role = "day";
-    cells.push([name, target, ...logged]);
-    roles.push(role);
-    ownDates.push(heading && r !== headRow ? weeks.map((w) => ownDate(r, w)) : null);
+    const starts = startsAt.get(r);
+    if (starts !== undefined && !seen.has(starts)) {
+      seen.add(starts);
+      const next = sections.get(starts)!;
+      // Exercises right under headings for other weeks belong to the first day again.
+      if (part > 0 && next.some((x) => !columns.some((y) => y.week === x.week))) block = blocks[0];
+      columns = next;
+      part++;
+      last = null;
+    }
+    const name = oneLine(at(r, 0), " ");
+    const shown = columns.map((x) => x.cols);
+    const isHead = sections.has(r) || dateRows.has(r) || r === plain || subheading(r);
+    if (side.has(r)) return;
+    const filled = shown.flat().map((c) => at(r, c)).filter((c) => c !== "");
+    const target = isHead ? "" : oneLine(targetOf(r), " ");
+    const row: Row = { role: "exercise", name, target, logged: new Map(), part };
+    if (!isHead) columns.forEach((x) => row.logged.set(x.week, x.cols.map((c) => oneLine(at(r, c), ", ")).filter(Boolean).join(", ")));
+    const nameOnly = isHead || (!filled.length && !parseTarget(target) && !/\d\s*(x|sets?|reps?)/.test(clean(target)));
+
+    if (isHead && (!name || TITLE.test(heading(name)) || dateRows.has(r))) return;
+    if (!name && nameOnly && !target) return;
+    if (!name && nameOnly) row.role = "ignored";
+    else if (!name) row.role = last && (last.role === "exercise" || last.role === "more") ? "more" : "exercise";
+    else if (REST.test(clean(name)) && !target && filled.every((c) => !/\d/.test(c))) row.role = "rest";
+    // Anything else over the first headings is the sheet's own title.
+    else if (!isHead && !nameOnly && r < titleRow && !hasSets[r]) row.role = "ignored";
+    else if (nameOnly) row.role = REMARK.test(clean(name)) ? "ignored" : "day";
+
+    if (row.role === "day" || row.role === "rest") {
+      startDay(row.role, name);
+      last = null;
+      return;
+    }
+    if (row.role === "ignored") {
+      if (!block.rows.some((x) => x.role === "ignored" && x.name === name)) block.rows.push(row);
+      return;
+    }
+    if (block === blocks[0]) startDay("day", "Day 1");
+    // Under later headings, an exercise already listed for this day carries on in the same row.
+    const old: Row | undefined =
+      row.role === "more"
+        ? ((next) => (next?.role === "more" && next.part < part ? next : undefined))(block.rows[block.rows.indexOf(last!) + 1])
+        : block.rows.find((x) => x.part < part && key(x) === key(row));
+    if (old) {
+      row.logged.forEach((text, week) => old.logged.set(week, text));
+      if (row.target) old.target = row.target;
+      old.part = part;
+      last = old;
+    } else {
+      if (row.role === "more") block.rows.splice(block.rows.indexOf(last!) + 1, 0, row);
+      else block.rows.push(row);
+      last = row;
+    }
   });
 
-  // A name with no exercises under it is a title or a note, not a day.
-  roles.forEach((role, r) => {
-    if (role !== "day") return;
-    const next = roles.slice(r + 1).find((x) => x !== "ignored" && x !== "heading");
-    if (next !== "exercise" && next !== "more") roles[r] = "ignored";
+  // --- A name with nothing under it is a title or a remark, unless it plainly is a day of its own.
+  const isReal = (b: Block) => b.rows.some((x) => x.role === "exercise" || x.role === "more" || x.role === "rest");
+  const firstReal = blocks.findIndex((b) => b.rows[0]?.role === "day" && isReal(b));
+  const lastReal = blocks.findLastIndex(isReal);
+  blocks.forEach((b, i) => {
+    if (b.rows[0]?.role !== "day" || isReal(b)) return;
+    const before = blocks[i - 1]?.rows[0];
+    const ownDay = ACTIVITY.test(clean(b.rows[0].name)) || before?.role === "rest" || (before?.role === "day" && !isReal(blocks[i - 1]));
+    if (i < firstReal ? !ACTIVITY.test(clean(b.rows[0].name)) : i > lastReal ? !ACTIVITY.test(clean(b.rows[0].name)) : !ownDay) b.rows[0].role = "ignored";
   });
-  // A sheet that starts straight with exercises is a single unnamed day.
-  const first = roles.findIndex((x) => x === "day" || x === "exercise");
-  if (first >= 0 && roles[first] === "exercise") {
-    cells.splice(first, 0, ["Day 1", "", ...weeks.map(() => "")]);
-    roles.splice(first, 0, "day");
-    ownDates.splice(first, 0, null);
+  fillWeek(blocks);
+
+  const order = weeks.map((_, i) => i).sort((a, b) => (dated ? weeks[a].date!.localeCompare(weeks[b].date!) : weeks[a].number - weeks[b].number));
+  const rows = blocks.flatMap((b) => b.rows);
+  return {
+    cells: rows.map((x) => [x.name, x.target, ...order.map((w) => x.logged.get(w) ?? "")]),
+    roles: rows.map((x) => x.role),
+    weeks: order.map((w) => weeks[w]),
+    unit: unitOf(grid, hasSets),
+    droppedCols: [...new Set(droppedCols)],
+  };
+}
+
+/**
+ * Days named after weekdays only stay on them if the split is a full week, so the days between
+ * them, which the sheet leaves unsaid, are added as rest days.
+ */
+function fillWeek(blocks: Block[]) {
+  const days = blocks.filter((b) => b.rows[0]?.role === "day" || b.rows[0]?.role === "rest");
+  const named = days.map((b) => weekdayOf(b.rows[0].name));
+  const places = named.map((d) => (d == null || named[0] == null ? NaN : (d - named[0] + 7) % 7));
+  if (days.length < 2 || days.length >= 7 || places.some((p, i) => !(i === 0 || p > places[i - 1]))) return;
+  const rest = (): Block => ({ weeks: new Set(), rows: [{ role: "rest", name: "Rest", target: "", logged: new Map(), part: 0 }] });
+  for (let i = days.length - 1; i >= 0; i--) {
+    const gap = (i === days.length - 1 ? 7 : places[i + 1]) - places[i] - 1;
+    blocks.splice(blocks.indexOf(days[i]) + 1, 0, ...Array.from({ length: gap }, rest));
   }
-  return { cells, roles, weeks: weeks.map((w) => w.week), ownDates, droppedCols };
+}
+
+/** The unit the sheet says it is in: in a title, a heading or a name, or else in its cells. */
+function unitOf(grid: Grid, hasSets: boolean[]): Unit {
+  const says = (text: string) => ({ kg: /(?:\b|\d)(?:kgs?|kilos?|kilograms?)\b/i.test(text), lb: /(?:\b|\d)(?:lbs?|pounds?)\b/i.test(text) });
+  const titles = says(grid.map((row, r) => (hasSets[r] ? row[0] : row.join(" "))).join(" "));
+  if (titles.kg !== titles.lb) return titles.kg ? "kg" : "lb";
+  const cells = says(grid.flat().join(" "));
+  return cells.kg && !cells.lb ? "kg" : "lb";
 }
 
 // --- Making sense of the rows -------------------------------------------------------
@@ -443,7 +689,7 @@ export function analyze(sheet: Sheet, plateLb: number): Analysis {
     const target = parseTarget(row[1]);
     if (row[1].trim() !== "" && !target) unreadable.add(`${r}:1`);
     sheet.weeks.forEach((_, w) => {
-      const read = parseCell(row[WEEK_COL + w], plateLb);
+      const read = parseCell(row[WEEK_COL + w], plateLb, sheet.unit, target);
       if (read.kind === "unreadable") unreadable.add(`${r}:${WEEK_COL + w}`);
       if (read.kind === "sets" && read.plates) usesPlates = true;
     });
@@ -477,18 +723,8 @@ export function analyze(sheet: Sheet, plateLb: number): Analysis {
 
 /** What was logged for an exercise in one week, over all of its rows. */
 export function loggedSets(sheet: Sheet, ex: SheetExercise, week: number, plateLb: number): { sets: LoggedSet[]; injury: boolean } {
-  const reads = ex.rows.map((r) => parseCell(sheet.cells[r][WEEK_COL + week], plateLb));
+  const reads = ex.rows.map((r) => parseCell(sheet.cells[r][WEEK_COL + week], plateLb, sheet.unit, parseTarget(sheet.cells[r][1])));
   return { sets: reads.flatMap((x) => (x.kind === "sets" ? x.sets : [])), injury: reads.some((x) => x.kind === "injury") };
-}
-
-/** The date a day lands on in a week, counted in days from the first day of the first week. */
-export function dayOffset(sheet: Sheet, days: SheetDay[], week: number, day: number, oneDayPerDate: boolean): number {
-  const [first, own] = [sheet.weeks[0], sheet.weeks[week]];
-  const exact = sheet.ownDates[days[day].row]?.[week];
-  if (exact && first.date) return daysBetween(first.date, exact);
-  if (own.date && first.date) return daysBetween(first.date, own.date) + (oneDayPerDate ? 0 : day);
-  // A split longer than seven days takes longer than a week to get through.
-  return (own.number - first.number) * Math.max(7, days.length) + day;
 }
 
 // --- Screenshot reading -------------------------------------------------------
