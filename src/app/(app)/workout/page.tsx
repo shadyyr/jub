@@ -145,7 +145,7 @@ function Workout({ today }: { today: string }) {
                 <span className="font-semibold">Logged {dayDate === today ? "today" : shortDate(dayDate)}.</span>{" "}
                 <span className="text-ink-2">Changes save to that workout.</span>
               </p>
-              <Button size="sm" className="shrink-0 bg-surface" onClick={() => setAgain(day.id)}>
+              <Button size="sm" variant="primary" className="shrink-0" onClick={() => setAgain(day.id)}>
                 Do it again
               </Button>
             </div>
