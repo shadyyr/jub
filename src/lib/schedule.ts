@@ -64,14 +64,14 @@ export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: st
       date = startsOn;
     } else {
       slot = daysBetween(startsOn, today);
-      // Today's day is already done, so what matters is tomorrow's.
-      if (last?.session_date === today && slotOf(last) === wrap(slot)) {
+      // Once today is trained, even as another day of the split, what matters is tomorrow's.
+      if (last?.session_date === today) {
         slot += 1;
         date = addDays(today, 1);
       }
     }
     // Dates before the start, or before anything was planned, were never missed.
-    const planned = afterLatest ?? (setAt ? ymd(new Date(setAt)) : today);
+    const planned = afterLatest ?? (setAt ? startsOn : today);
     missedFrom = planned > startsOn ? planned : startsOn;
   } else if (last) {
     // The split resumes the day after the latest workout of any kind.
@@ -89,6 +89,9 @@ export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: st
     slot = Math.max(0, days.findIndex(isTrainable));
   }
   if (routine.schedule_from && routine.schedule_from > missedFrom) missedFrom = routine.schedule_from;
+  // Before the start date was last chosen or cleared, the split fell on other dates than it does now.
+  const changed = setAt ? ymd(new Date(setAt)) : null;
+  if (changed && changed > missedFrom) missedFrom = changed;
 
   const missed: Schedule["missed"] = [];
   for (let back = Math.min(MAX_DAYS_BACK, daysBetween(missedFrom, today)); back > 0; back--) {
