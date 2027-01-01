@@ -1,7 +1,8 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
+import { editsSaved, onEditsSaved } from "./split-edits";
 import { supabase } from "./supabase";
-import type { ExerciseStatus, RecentSession, SetLog, WorkoutSession } from "./types";
+import type { Exercise, ExerciseStatus, RecentSession, SetLog, WorkoutSession } from "./types";
 
 // Everything logged on the Workout screen goes through here. A change is written to this device
 // first and sent to the database after, one at a time and in order, so a gym with no signal, a
@@ -13,6 +14,8 @@ type NewSession = Omit<WorkoutSession, "completed_at"> & { error?: string };
 type Change = {
   session_id: string;
   exercise_id: string;
+  /** Lets the exercise be made again, if adding it to the split was cut off before it was saved. */
+  exercise_name?: string;
   /** Tells a newer change to the same set from the one already being sent. */
   stamp: string;
   /** Why the database refused it. Left alone until the user tries again or drops it. */
@@ -33,6 +36,8 @@ const EMPTY: Unsaved = { sessions: [], changes: [], waiting: false };
 const RETRY_MS = 10_000;
 /** A request on a dying connection can hang for minutes; give up on it and try again. */
 const TIMEOUT_MS = 15_000;
+/** How long sets wait for edits to the split, which can hold the day or exercise they belong to. */
+const EDITS_MS = 4_000;
 
 let owner: string | null = null;
 let client: QueryClient | null = null;
@@ -74,7 +79,7 @@ function update(change: (now: Unsaved) => Unsaved) {
   listeners.forEach((l) => l());
 }
 
-type Result = "saved" | "offline" | { refused: string };
+type Result = "saved" | "offline" | "again" | { refused: string };
 type Response = { error: { message: string; code?: string } | null; status: number };
 
 function resultOf({ error, status }: Response): Result {
@@ -124,6 +129,29 @@ async function sendSession(s: NewSession): Promise<Result> {
   return result;
 }
 
+/**
+ * Makes the exercise a set was logged on, when the edit that added it never got through. If one of
+ * that name exists by now, the waiting sets move to it.
+ */
+async function restoreExercise(c: Change): Promise<Result> {
+  const name = c.exercise_name!;
+  const made = await supabase
+    .from("exercises")
+    .upsert({ id: c.exercise_id, name }, { onConflict: "id", ignoreDuplicates: true })
+    .abortSignal(timeout());
+  if (!made.error) {
+    client?.invalidateQueries({ queryKey: ["exercises"] });
+    return "again";
+  }
+  if (made.error.code !== "23505") return resultOf(made);
+  const all = await supabase.from("exercises").select("id,name").abortSignal(timeout());
+  if (all.error) return resultOf(all);
+  const same = all.data.find((e) => e.name.trim().toLowerCase() === name.trim().toLowerCase());
+  if (!same) return resultOf(made);
+  update((u) => ({ ...u, changes: u.changes.map((x) => (x.exercise_id === c.exercise_id ? { ...x, exercise_id: same.id } : x)) }));
+  return "again";
+}
+
 async function sendChange(c: Change): Promise<Result> {
   const { session_id, exercise_id } = c;
   const table = supabase.from(c.kind === "set" ? "set_logs" : "session_exercise_status");
@@ -147,6 +175,7 @@ async function sendChange(c: Change): Promise<Result> {
       ? await table.upsert({ session_id, exercise_id, status: c.value }).abortSignal(timeout())
       : await table.delete().eq("session_id", session_id).eq("exercise_id", exercise_id).abortSignal(timeout());
   }
+  if (res.error?.code === "23503" && c.exercise_name && /exercise_id/.test(res.error.message)) return restoreExercise(c);
   const result = resultOf(res);
   if (result === "saved" && client) {
     const key = [c.kind === "set" ? "sets" : "status", session_id];
@@ -176,12 +205,18 @@ async function drain() {
     const sender = owner;
     const next = pending(read());
     if (!sender || !next) break;
+    // The day or exercise may itself still be on its way, and has to get there first.
+    if (!(await editsSaved(EDITS_MS))) {
+      update((u) => ({ ...u, waiting: true }));
+      return;
+    }
     // Never write one person's sets under another's sign-in.
     const { data } = await supabase.auth.getSession();
     const mine = data.session?.user.id === sender && owner === sender;
     const isChange = "stamp" in next;
     const result: Result = !mine ? "offline" : isChange ? await sendChange(next) : await sendSession(next);
     if (owner !== sender) return;
+    if (result === "again") continue;
     if (result === "offline") {
       update((u) => ({ ...u, waiting: true }));
       return;
@@ -234,11 +269,13 @@ export function startUnsaved(userId: string, qc: QueryClient) {
     // The other tab may have started a workout or saved sets this one has not seen.
     for (const key of ["sessions-recent", "sets", "status"]) qc.invalidateQueries({ queryKey: [key] });
   };
+  const stopWatching = onEditsSaved(send);
   window.addEventListener("online", send);
   window.addEventListener("storage", onStorage);
   document.addEventListener("visibilitychange", onVisible);
   send();
   return () => {
+    stopWatching();
     window.removeEventListener("online", send);
     window.removeEventListener("storage", onStorage);
     document.removeEventListener("visibilitychange", onVisible);
@@ -275,11 +312,11 @@ function queue(change: Change) {
 }
 
 /** Logs a set, or clears it when `value` is null. */
-export const saveSet = (session_id: string, exercise_id: string, set_number: number, value: { weight: number; reps: number } | null) =>
-  queue({ kind: "set", session_id, exercise_id, set_number, value, stamp: crypto.randomUUID() });
+export const saveSet = (session_id: string, exercise: Exercise, set_number: number, value: { weight: number; reps: number } | null) =>
+  queue({ kind: "set", session_id, exercise_id: exercise.id, exercise_name: exercise.name, set_number, value, stamp: crypto.randomUUID() });
 
-export const saveStatus = (session_id: string, exercise_id: string, value: ExerciseStatus | null) =>
-  queue({ kind: "status", session_id, exercise_id, value, stamp: crypto.randomUUID() });
+export const saveStatus = (session_id: string, exercise: Exercise, value: ExerciseStatus | null) =>
+  queue({ kind: "status", session_id, exercise_id: exercise.id, exercise_name: exercise.name, value, stamp: crypto.randomUUID() });
 
 export const hasUnsaved = (sessionId: string) => {
   const u = read();

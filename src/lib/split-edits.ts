@@ -40,6 +40,27 @@ export const dropEdit = (id: string) => set(waiting.filter((e) => e.id !== id));
 /** False once an edit is done, or when its person has signed out and it must not be sent. */
 export const isWaiting = (id: string) => waiting.some((e) => e.id === id);
 
+/** Resolves once every edit is saved, or after `ms` if some still are not. */
+export const editsSaved = (ms: number) =>
+  new Promise<boolean>((resolve) => {
+    if (!waiting.length) return resolve(true);
+    const done = (saved: boolean) => {
+      clearTimeout(timer);
+      listeners.delete(check);
+      resolve(saved);
+    };
+    const check = () => !waiting.length && done(true);
+    const timer = setTimeout(() => done(false), ms);
+    listeners.add(check);
+  });
+
+/** Calls back whenever the last waiting edit is saved. Returns how to stop. */
+export function onEditsSaved(f: () => void) {
+  const check = () => !waiting.length && f();
+  listeners.add(check);
+  return () => void listeners.delete(check);
+}
+
 export function useWaitingEdits(): WaitingEdit[] {
   return useSyncExternalStore(
     (l) => {

@@ -422,9 +422,9 @@ function DayWorkout({
             // Looking back, a workout done since then is not "last time".
             last={(last.data ?? []).filter((s) => s.exercise_id === rde.exercise_id && (!past || s.session_date < past))}
             status={marked.find((s) => s.exercise_id === rde.exercise_id)?.status ?? null}
-            onSave={(n, weight, reps) => saveSet(ensureSession(), rde.exercise_id, n, { weight, reps })}
-            onClear={(n) => sessionId && saveSet(sessionId, rde.exercise_id, n, null)}
-            onStatus={(status) => saveStatus(ensureSession(), rde.exercise_id, status)}
+            onSave={(n, weight, reps) => saveSet(ensureSession(), rde.exercises, n, { weight, reps })}
+            onClear={(n) => sessionId && saveSet(sessionId, rde.exercises, n, null)}
+            onStatus={(status) => saveStatus(ensureSession(), rde.exercises, status)}
           />
         ))}
       </div>

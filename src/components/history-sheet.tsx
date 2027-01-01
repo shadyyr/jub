@@ -56,7 +56,12 @@ function buildSheet(sessions: HistorySession[], start: string, routine: Routine 
 
 /** Opens on the latest week, which is the last column. */
 function showLatestWeek(box: HTMLDivElement | null) {
-  if (box) box.scrollLeft = box.scrollWidth;
+  if (!box) return;
+  const max = box.scrollWidth - box.clientWidth;
+  // A few pixels past the start of a column would only hide the edge of its text.
+  const first = box.querySelector("th")?.offsetWidth ?? 0;
+  const starts = [...box.querySelectorAll<HTMLElement>("thead th")].slice(1).map((th) => th.offsetLeft - first);
+  box.scrollLeft = starts.find((x) => x <= max && max - x < 24) ?? max;
 }
 
 const line = "border-r border-b border-line";

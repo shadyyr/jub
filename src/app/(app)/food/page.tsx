@@ -143,7 +143,8 @@ function Summary({
   entries: FoodEntry[];
 }) {
   const more = sumNutrients(entries);
-  const remaining = goal.calorie_goal - eaten.kcal;
+  // From the rounded figure shown, so the sum on screen adds up.
+  const remaining = goal.calorie_goal - Math.round(eaten.kcal);
   const over = remaining < 0;
   const pct = goal.calorie_goal > 0 ? Math.min(100, (eaten.kcal / goal.calorie_goal) * 100) : 0;
   const fmt = (n: number) => Math.round(n).toLocaleString();

@@ -58,6 +58,8 @@ export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: st
   const afterLatest = recent.length ? addDays(recent[0].session_date, 1) : null;
   if (open) {
     slot = slotOf(open);
+    // One still going past midnight belongs to the day it started on, and so do the dates around it.
+    if (open.session_date < today) date = open.session_date;
   } else if (fromStart) {
     if (startsOn > today) {
       slot = 0;
