@@ -1,9 +1,10 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { useAuth } from "@/components/providers";
 import { ymd } from "./format";
+import { useWaitingEdits } from "./split-edits";
 import { supabase, unwrap } from "./supabase";
 import type { Exercise, Food, FoodEntry, HistorySession, Profile, RecentSession, Routine, SavedMeal } from "./types";
 
@@ -73,15 +74,22 @@ function sortRoutine(r: Routine): Routine {
   return r;
 }
 
-/** All routines, fully expanded and sorted. There are only ever a few. */
+/** All routines, fully expanded and sorted, with edits still being saved on top. There are only ever a few. */
 export function useRoutines() {
-  return useQuery({
+  const waiting = useWaitingEdits();
+  const query = useQuery({
     queryKey: ["routines"],
     queryFn: async () => {
       const rows = unwrap(await supabase.from("routines").select(ROUTINE_SELECT).order("created_at")) as unknown as Routine[];
       return rows.map(sortRoutine);
     },
+    select: useCallback(
+      (saved: Routine[]) => waiting.reduce((splits, e) => (e.patch ? e.patch(splits) : splits), saved),
+      [waiting],
+    ),
   });
+  // Workout only records missed days from a split that has settled.
+  return { ...query, isFetching: query.isFetching || waiting.length > 0 } as typeof query;
 }
 
 /** The latest workouts, newest first: enough to tell where the split has got to. */
