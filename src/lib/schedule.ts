@@ -100,7 +100,9 @@ export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: st
   const next = days[wrap(slot + untilNext)];
   // With today's workout already done, look ahead to the next one rather than to a rest day.
   const shown = date > today ? slot + untilNext : slot;
-  const passStart = shown - wrap(shown);
+  // The tabs stay on the pass today belongs to until today is over, even once its last day is done.
+  const todaySlot = recent[0] && recent[0].session_date >= today && date > today ? slot - 1 : slot;
+  const passStart = todaySlot - wrap(todaySlot);
   const dates = new Map(days.map((d, i) => [d.id, addDays(date, passStart + i - slot)]));
   dates.set(next.id, addDays(date, untilNext));
   return {
@@ -122,8 +124,14 @@ export const wasTrained = (s: RecentSession) =>
  * The day coming up next has none: opening it starts a new workout.
  */
 export function recordOf(dayId: string, schedule: Schedule, recent: RecentSession[], today: string): RecentSession | null {
-  const date = schedule.dates.get(dayId)!;
-  if (date > today || dayId === schedule.nextId) return null;
-  const from = date === today ? today : schedule.passFrom;
-  return recent.find((s) => s.routine_day_id === dayId && s.session_date >= from && s.session_date <= today) ?? null;
+  const mine = recent.filter((s) => s.routine_day_id === dayId && s.session_date <= today);
+  // Whatever the schedule says is next, a day trained today opens today's workout.
+  const done = mine.find((s) => s.session_date === today && wasTrained(s));
+  if (done) return done;
+  if (schedule.dates.get(dayId)! >= today || dayId === schedule.nextId) return null;
+  // Making up or repeating a day moves the split along, so a workout from this time round can sit
+  // before the date the pass would have begun. Look back over a full length of the split.
+  const fullLength = addDays(today, 1 - schedule.dates.size);
+  const from = schedule.passFrom < fullLength ? schedule.passFrom : fullLength;
+  return mine.find((s) => s.session_date >= from) ?? null;
 }
