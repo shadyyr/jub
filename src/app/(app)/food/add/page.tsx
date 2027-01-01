@@ -4,7 +4,7 @@ import { ArrowLeft } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { Confirm, NewFoodForm, ScanTab, SearchTab } from "@/components/food-pickers";
-import { MealBuilder, MealsTab } from "@/components/meals";
+import { MealBuilder, MealsTab, mealMissing } from "@/components/meals";
 import { LinkButton, Segmented, SkeletonRows } from "@/components/ui";
 import { dayLabel } from "@/lib/format";
 import { useToday } from "@/lib/hooks";
@@ -32,11 +32,15 @@ function AddFood() {
   const [picked, setPicked] = useState<FoodDraft | null>(null);
   // Counts foods picked, so each gets its own confirm step with nothing carried over.
   const [pick, setPick] = useState(0);
-  const choose = (f: FoodDraft) => {
+  const [newFoodId, setNewFoodId] = useState<string>();
+  const choose = (f: FoodDraft, id?: string) => {
     setPicked(f);
+    setNewFoodId(id);
     setPick((n) => n + 1);
   };
   const [prefillBarcode, setPrefillBarcode] = useState<string | null>(null);
+  // Starts the search and the New food form afresh once what was picked from them is logged.
+  const [round, setRound] = useState(0);
   // A saved meal being logged, and the meal being built or edited ("new" for a fresh one).
   const [pickedMeal, setPickedMeal] = useState<SavedMeal | null>(null);
   const [building, setBuilding] = useState<SavedMeal | "new" | null>(null);
@@ -57,6 +61,7 @@ function AddFood() {
         <Confirm
           key={pick}
           food={picked}
+          newFoodId={newFoodId}
           date={date}
           initialMeal={initialMeal}
           back={back}
@@ -66,27 +71,42 @@ function AddFood() {
               ? async () => supabase.from("meals").update({ last_used_at: new Date().toISOString() }).eq("id", pickedMeal.id)
               : undefined
           }
+          missing={pickedMeal ? mealMissing(pickedMeal) : undefined}
+          onDone={() => {
+            setRound((n) => n + 1);
+            setPrefillBarcode(null);
+          }}
           onCancel={() => {
             setPicked(null);
             setPickedMeal(null);
           }}
         />
-      ) : (
+      ) : null}
+
+      {building ? null : (
         <>
-          <Segmented
-            label="How to add"
-            value={tab}
-            onChange={setTab}
-            options={[
-              { value: "search", label: "Search" },
-              { value: "scan", label: "Scan" },
-              { value: "meals", label: "Meals" },
-              { value: "new", label: "New food" },
-            ]}
-          />
-          <div key={tab} className="anim-in mt-5">
+          {picked ? null : (
+            <Segmented
+              label="How to add"
+              value={tab}
+              onChange={(next) => {
+                // A barcode belongs to the food it was scanned for, not whatever is added next.
+                if (next !== tab) setPrefillBarcode(null);
+                setTab(next);
+              }}
+              options={[
+                { value: "search", label: "Search" },
+                { value: "scan", label: "Scan" },
+                { value: "meals", label: "Meals" },
+                { value: "new", label: "New food" },
+              ]}
+            />
+          )}
+          {/* Kept, out of sight, while a food is being confirmed, so Back returns to what was typed.
+              The scanner is not: it holds the camera. */}
+          <div key={`${tab}-${round}`} hidden={!!picked} className="anim-in mt-5">
             {tab === "search" ? <SearchTab onPick={choose} /> : null}
-            {tab === "scan" ? (
+            {tab === "scan" && !picked ? (
               <ScanTab
                 onPick={choose}
                 onUnknown={(code) => {
@@ -104,7 +124,7 @@ function AddFood() {
                 onBuild={setBuilding}
               />
             ) : null}
-            {tab === "new" ? <NewFoodForm barcode={prefillBarcode} onCreate={choose} /> : null}
+            {tab === "new" ? <NewFoodForm barcode={prefillBarcode} onDropBarcode={() => setPrefillBarcode(null)} onCreate={choose} /> : null}
           </div>
         </>
       )}

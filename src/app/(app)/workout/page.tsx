@@ -3,8 +3,8 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Check, Equal, Minus, Plus, SlidersHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Button, ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows } from "@/components/ui";
-import { addDays, monthDay, num, parseYmd, repRange, shortDate, ymd } from "@/lib/format";
+import { Button, ErrorNote, Fold, LinkButton, NotLoaded, PageHeader, Panel } from "@/components/ui";
+import { addDays, monthDay, num, numberChars, parseYmd, repRange, shortDate, typedNumber, ymd } from "@/lib/format";
 import { useExercises, useRecentSessions, useRoutines, useToday } from "@/lib/hooks";
 import { recordOf, scheduleOf, wasTrained } from "@/lib/schedule";
 import { supabase, unwrap } from "@/lib/supabase";
@@ -245,17 +245,6 @@ function dateLabel(date: string, today: string): string {
   return `${d.toLocaleDateString(undefined, { weekday: "short" })} ${d.getDate()}`;
 }
 
-/** Stands in for a screen whose data has not arrived: loading, offline or failed, but never "empty". */
-function NotLoaded({ queries, rows }: { queries: UseQueryResult[]; rows: number }) {
-  const retry = () => queries.forEach((q) => q.refetch());
-  const error = queries.find((q) => q.error && q.data === undefined)?.error;
-  if (error) return <ErrorNote error={error} retry={retry} />;
-  if (queries.some((q) => q.data === undefined && q.fetchStatus === "paused")) {
-    return <p className="rounded-lg bg-surface p-5 text-ink-2">You&apos;re offline, so this can&apos;t load yet. It will as soon as you have signal.</p>;
-  }
-  return <SkeletonRows rows={rows} />;
-}
-
 /** One card per exercise: a day that lists one twice gets a single card with the sets of both. */
 function mergeRepeats(list: RoutineDayExercise[]): RoutineDayExercise[] {
   const byExercise = new Map<string, RoutineDayExercise>();
@@ -433,9 +422,9 @@ function DayWorkout({
             // Looking back, a workout done since then is not "last time".
             last={(last.data ?? []).filter((s) => s.exercise_id === rde.exercise_id && (!past || s.session_date < past))}
             status={marked.find((s) => s.exercise_id === rde.exercise_id)?.status ?? null}
-            onSave={(n, weight, reps) => saveSet(ensureSession(), rde.exercise_id, n, { weight, reps })}
-            onClear={(n) => sessionId && saveSet(sessionId, rde.exercise_id, n, null)}
-            onStatus={(status) => saveStatus(ensureSession(), rde.exercise_id, status)}
+            onSave={(n, weight, reps) => saveSet(ensureSession(), rde.exercises, n, { weight, reps })}
+            onClear={(n) => sessionId && saveSet(sessionId, rde.exercises, n, null)}
+            onStatus={(status) => saveStatus(ensureSession(), rde.exercises, status)}
           />
         ))}
       </div>
@@ -524,6 +513,9 @@ function ExerciseCard({
   const lastSorted = [...last].sort((a, b) => a.set_number - b.set_number);
   const from = lastSorted[0];
   const otherwise = !!from && plannedOtherwise(from.day_name);
+  // The last mark made, so the note keeps its words while it slides away.
+  const [marked, setMarked] = useState(status);
+  if (status && status !== marked) setMarked(status);
 
   return (
     <Panel>
@@ -544,7 +536,7 @@ function ExerciseCard({
           aria-label={`Status for ${rde.exercises.name}`}
           value={status ?? ""}
           onChange={(e) => onStatus((e.target.value || null) as ExerciseStatus | null)}
-          className={`h-9 shrink-0 rounded-full border-0 bg-surface-2 pl-3.5 text-sm font-semibold ${
+          className={`h-9 shrink-0 rounded-full border-0 bg-surface-2 pl-3.5 text-sm font-semibold transition-colors duration-200 ${
             status ? "text-warn" : "text-ink-2"
           }`}
         >
@@ -560,12 +552,18 @@ function ExerciseCard({
         </p>
       ) : null}
 
-      {status ? (
-        <p className="px-4 pb-4 text-sm text-ink-2">
-          Marked {status === "injury" ? "as injury" : "skipped"} for this session. Nothing to log.
-        </p>
-      ) : (
-        <>
+      <div className="grid grid-cols-1">
+        {/* Always keeps its one line of room, which the sets cover, so only the sets change the card's height. */}
+        <div
+          inert={!status}
+          className={`col-start-1 row-start-1 transition-opacity ease-out-expo ${status ? "duration-300" : "opacity-0 duration-[120ms]"}`}
+        >
+          {/* A new key for each mark, so switching between the two brings in the new words. */}
+          <p key={marked} className="anim-fade px-4 pb-4 text-sm text-ink-2">
+            Marked {marked === "injury" ? "as injury" : "skipped"} for this session. Nothing to log.
+          </p>
+        </div>
+        <Fold open={!status}>
           <div aria-hidden className="grid grid-cols-[1.5rem_1fr_1fr] gap-2 px-4 text-xs font-semibold text-ink-2">
             <span>Set</span>
             <span>Weight, lb</span>
@@ -608,8 +606,8 @@ function ExerciseCard({
               </Button>
             ) : null}
           </div>
-        </>
-      )}
+        </Fold>
+      </div>
     </Panel>
   );
 }
@@ -650,7 +648,7 @@ function SetRow({
       if (log) onClear();
       return setDraft(null);
     }
-    const wn = Number(wt);
+    const wn = typedNumber(wt);
     const rn = Number(rt);
     if (wt === "" || rt === "" || !Number.isFinite(wn) || !Number.isInteger(rn) || wn < 0 || rn < 0) return;
     if (!log || Number(log.weight) !== wn || log.reps !== rn) onSave(wn, rn);
@@ -658,7 +656,7 @@ function SetRow({
   }
 
   // Compare with the same set last time: more weight wins, then more reps.
-  const wn = Number(weight);
+  const wn = typedNumber(weight);
   const rn = Number(reps);
   const filled = weight.trim() !== "" && reps.trim() !== "" && Number.isFinite(wn) && Number.isFinite(rn);
   let delta: "up" | "same" | "down" | null = null;
@@ -674,10 +672,11 @@ function SetRow({
         className={cell}
         inputMode="decimal"
         enterKeyHint="next"
+        maxLength={8}
         aria-label={`${name}, set ${n}, weight in pounds${ghost ? `, last time ${num(Number(ghost.weight), 2)}` : ""}`}
         placeholder={ghost ? num(Number(ghost.weight), 2) : "—"}
         value={weight}
-        onChange={(e) => setDraft({ weight: e.target.value.replace(/[^\d.]/g, ""), reps })}
+        onChange={(e) => setDraft({ weight: numberChars(e.target.value), reps })}
         onKeyDown={(e) => e.key === "Enter" && commit()}
         onBlur={commit}
       />
@@ -686,6 +685,7 @@ function SetRow({
           className={`${cell} ${delta ? "pr-9" : ""}`}
           inputMode="numeric"
           enterKeyHint="done"
+          maxLength={3}
           aria-label={`${name}, set ${n}, reps${ghost ? `, last time ${ghost.reps}` : ""}`}
           placeholder={ghost ? String(ghost.reps) : "—"}
           value={reps}

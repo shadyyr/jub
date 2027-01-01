@@ -4,7 +4,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Button, ErrorNote, Field, Segmented, SkeletonRows, inputClass } from "@/components/ui";
+import { Button, ErrorNote, Field, NotLoaded, Segmented, inputClass } from "@/components/ui";
+import { numberChars, typedNumber } from "@/lib/format";
 import { ACTIVITY, RATES, calculateGoals, fiberAndSugarFor, type Activity, type Goal, type Sex } from "@/lib/goals";
 import { useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
@@ -18,8 +19,8 @@ const GOALS: { id: Goal; label: string; detail: string }[] = [
 
 export default function OnboardingPage() {
   const profile = useProfile();
-  if (profile.error) return <ErrorNote error={profile.error} retry={() => profile.refetch()} />;
-  if (!profile.data) return <SkeletonRows rows={6} />;
+  // A failed refresh in the background must not take the form away.
+  if (!profile.data) return <NotLoaded queries={[profile]} rows={6} />;
   return <Setup profile={profile.data} />;
 }
 
@@ -64,8 +65,8 @@ function Setup({ profile }: { profile: Profile }) {
 
   const age = Number(f.age);
   const heightIn = Number(f.feet) * 12 + Number(f.inches || 0);
-  const weight = Number(f.weight);
-  const target = Number(f.target);
+  const weight = typedNumber(f.weight);
+  const target = typedNumber(f.target);
 
   const aboutProblem =
     !f.sex || !f.age || !f.feet || !f.weight
@@ -74,7 +75,7 @@ function Setup({ profile }: { profile: Profile }) {
         ? "Enter an age between 13 and 100."
         : heightIn < 36 || heightIn > 96 || Number(f.inches || 0) > 11
           ? "Check your height. Inches go from 0 to 11."
-          : weight < 50 || weight > 700
+          : !(weight >= 50 && weight <= 700)
             ? "Enter a weight between 50 and 700 lb."
             : null;
   const aboutDone = !!f.sex && !!f.age && !!f.feet && !!f.weight && !aboutProblem;
@@ -82,7 +83,7 @@ function Setup({ profile }: { profile: Profile }) {
   const targetProblem =
     !f.target
       ? null
-      : target < 50 || target > 700
+      : !(target >= 50 && target <= 700)
         ? "Enter a weight between 50 and 700 lb."
         : f.goal === "lose" && target >= weight
           ? `To lose weight, pick a number under your current ${weight} lb.`
@@ -148,6 +149,7 @@ function Setup({ profile }: { profile: Profile }) {
     );
 
   const save = useMutation({
+    networkMode: "always",
     mutationFn: async (skip: boolean) =>
       unwrap(
         await supabase
@@ -177,7 +179,9 @@ function Setup({ profile }: { profile: Profile }) {
           .select()
           .single(),
       ) as Profile,
-    onSuccess: (row) => {
+    onSuccess: async (row) => {
+      // A refresh that started before this save would put the old answers back.
+      await qc.cancelQueries({ queryKey: ["profile", profile.id] });
       qc.setQueryData(["profile", profile.id], row);
       router.replace(returning ? "/settings" : "/food");
     },
@@ -264,7 +268,7 @@ function Setup({ profile }: { profile: Profile }) {
                   <input className={`${inputClass} num`} inputMode="numeric" value={f.age} onChange={(e) => set("age", e.target.value.replace(/\D/g, ""))} />
                 </Field>
                 <Field label="Weight, lb">
-                  <input className={`${inputClass} num`} inputMode="decimal" value={f.weight} onChange={(e) => set("weight", e.target.value.replace(/[^\d.]/g, ""))} />
+                  <input className={`${inputClass} num`} inputMode="decimal" value={f.weight} onChange={(e) => set("weight", numberChars(e.target.value))} />
                 </Field>
               </div>
               <fieldset>
@@ -304,7 +308,7 @@ function Setup({ profile }: { profile: Profile }) {
               blurb={`You are at ${weight} lb now.`}
             />
             <Field label="Desired weight, lb">
-              <input className={`${inputClass} num`} inputMode="decimal" value={f.target} onChange={(e) => set("target", e.target.value.replace(/[^\d.]/g, ""))} />
+              <input className={`${inputClass} num`} inputMode="decimal" value={f.target} onChange={(e) => set("target", numberChars(e.target.value))} />
             </Field>
             {targetProblem ? <p role="alert" className="mt-2 text-sm text-bad">{targetProblem}</p> : null}
             <p className="mt-7 mb-2 text-sm font-semibold">{f.goal === "lose" ? "How fast?" : "How fast do you want to gain?"}</p>
@@ -377,7 +381,7 @@ function Setup({ profile }: { profile: Profile }) {
 
             <dl className="num mt-5 space-y-2 text-sm">
               <Line label="You burn about" value={`${result.maintenance.toLocaleString()} kcal a day`} />
-              {result.adjustment !== 0 && f.goal !== "maintain" ? (
+              {result.adjustment !== 0 && f.goal !== "maintain" && !result.cannotLose ? (
                 <Line
                   label={`${result.adjustment < 0 ? "Minus" : "Plus"} for ${result.effectiveRate} lb a week`}
                   value={`${Math.abs(result.adjustment).toLocaleString()} kcal`}
@@ -388,7 +392,13 @@ function Setup({ profile }: { profile: Profile }) {
               ) : null}
             </dl>
 
-            {result.floored ? (
+            {result.cannotLose ? (
+              <p className="mt-4 rounded-md bg-surface-2 px-3.5 py-3 text-sm">
+                You burn about {result.maintenance.toLocaleString()} kcal a day, and {result.calories.toLocaleString()} is the least that is
+                safe without medical supervision. Eating that much won&apos;t lose weight on its own. Being more active would, or
+                you could go back and choose to maintain.
+              </p>
+            ) : result.floored ? (
               <p className="mt-4 rounded-md bg-surface-2 px-3.5 py-3 text-sm">
                 {rate} lb a week would put you under {result.calories.toLocaleString()} kcal, which is too low to run on without
                 medical supervision. Calories are held there, which works out to about {result.effectiveRate} lb a week.

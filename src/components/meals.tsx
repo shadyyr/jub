@@ -4,14 +4,25 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { NewFoodForm, ScanTab, SearchTab } from "@/components/food-pickers";
-import { MoreNutrients } from "@/components/nutrients";
-import { Button, ErrorNote, Field, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
-import { num } from "@/lib/format";
+import { MoreNutrients, NutrientAmount } from "@/components/nutrients";
+import { Button, ErrorNote, Field, NotLoaded, Panel, Segmented, inputClass } from "@/components/ui";
+import { num, numberChars, typedNumber } from "@/lib/format";
 import { useSavedMeals } from "@/lib/hooks";
 import { scaleNutrients, sumNutrients } from "@/lib/nutrients";
 import { supabase, unwrap } from "@/lib/supabase";
 import type { FoodDraft, Macros, MealItem, SavedMeal } from "@/lib/types";
-import { defaultUnit, fromServings, measureOf, roundAmount, toServings, unitLabel, unitsFor, type UnitId } from "@/lib/units";
+import {
+  amountServings,
+  amountShown,
+  defaultUnit,
+  measureOf,
+  switchUnit,
+  typeAmount,
+  unitLabel,
+  unitsFor,
+  type Amount,
+  type UnitId,
+} from "@/lib/units";
 
 const ZERO: Macros = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
 
@@ -48,10 +59,41 @@ export function mealAsFood(meal: SavedMeal): FoodDraft {
     carbs: Math.round((t.carbs / n) * 10) / 10,
     fat: Math.round((t.fat / n) * 10) / 10,
     source: "custom",
-    // What the ingredients list, added up; an ingredient that doesn't list one counts as none.
+    // What the ingredients list, added up. `mealMissing` says where that may fall short.
     nutrients: scaleNutrients(sumNutrients(meal.meal_items).total, 1 / n),
   };
 }
+
+/** Per nutrient, how many ingredients don't list it. */
+export const mealMissing = (meal: SavedMeal) => sumNutrients(meal.meal_items).missing;
+
+/** Fiber and added sugar under a meal's name. Said in one go when nothing in it lists either. */
+function MealNutrients({ meal, one }: { meal: SavedMeal; one: FoodDraft }) {
+  const { fiber, added_sugar } = one.nutrients;
+  const missing = mealMissing(meal);
+  return (
+    <span className="num mt-0.5 flex flex-wrap gap-x-3 text-xs text-ink-3">
+      {fiber == null && added_sugar == null ? (
+        <span>Fiber and added sugar not listed</span>
+      ) : (
+        <>
+          <span>
+            Fiber <NutrientAmount value={fiber} missing={missing.fiber} unit="g" />
+          </span>
+          <span>
+            Added sugar <NutrientAmount value={added_sugar} missing={missing.added_sugar} unit="g" />
+          </span>
+        </>
+      )}
+    </span>
+  );
+}
+
+/** Whether a meal shows a "*" in the list. */
+const isPartial = (meal: SavedMeal) => {
+  const { total, missing } = sumNutrients(meal.meal_items);
+  return (["fiber", "added_sugar"] as const).some((k) => total[k] != null && missing[k]);
+};
 
 export function MealsTab({
   onLog,
@@ -64,10 +106,10 @@ export function MealsTab({
 
   return (
     <div className="space-y-4">
-      <ErrorNote error={meals.error} retry={() => meals.refetch()} />
-      {meals.isLoading ? (
-        <SkeletonRows rows={3} />
-      ) : meals.data?.length ? (
+      <ErrorNote error={meals.data ? meals.error : null} retry={() => meals.refetch()} />
+      {meals.data === undefined ? (
+        <NotLoaded queries={[meals]} rows={3} />
+      ) : meals.data.length ? (
         <Panel>
           <ul className="divide-y divide-line">
             {meals.data.map((meal) => {
@@ -85,12 +127,7 @@ export function MealsTab({
                         Makes {num(meal.servings_made, 2)} · {meal.meal_items.length}{" "}
                         {meal.meal_items.length === 1 ? "ingredient" : "ingredients"}
                       </span>
-                      {one.nutrients.fiber != null || one.nutrients.added_sugar != null ? (
-                        <span className="num mt-0.5 flex flex-wrap gap-x-3 text-xs text-ink-3">
-                          {one.nutrients.fiber != null ? <span>Fiber {num(one.nutrients.fiber)} g</span> : null}
-                          {one.nutrients.added_sugar != null ? <span>Added sugar {num(one.nutrients.added_sugar)} g</span> : null}
-                        </span>
-                      ) : null}
+                      {meal.meal_items.length ? <MealNutrients meal={meal} one={one} /> : null}
                     </span>
                     <span className="num text-right">
                       <span className="block font-semibold">{one.kcal}</span>
@@ -116,6 +153,9 @@ export function MealsTab({
           </p>
         </div>
       )}
+      {meals.data?.some(isPartial) ? (
+        <p className="px-4 text-xs text-ink-3">* Not every ingredient lists this, so the real amount may be higher.</p>
+      ) : null}
       <Button variant={meals.data?.length ? "secondary" : "primary"} className="w-full" onClick={() => onBuild("new")}>
         <Plus size={18} aria-hidden />
         New meal
@@ -124,19 +164,13 @@ export function MealsTab({
   );
 }
 
-type Row = Omit<MealItem, "servings" | "position"> & { amount: string; unit: UnitId };
+type Row = Omit<MealItem, "servings" | "position"> & { amount: Amount };
 
-const rowServings = (r: Row) => {
-  const n = Number(r.amount);
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  return toServings(n, r.unit, measureOf(r));
-};
+const rowServings = (r: Row) => amountServings(r.amount, measureOf(r));
 
-const toRow = (i: Omit<MealItem, "position">): Row => {
-  const measure = measureOf(i);
+const toRow = ({ servings, ...i }: Omit<MealItem, "position">): Row => {
   // Weigh it (or measure its volume) when the food says how big a serving is; otherwise count servings.
-  const unit = defaultUnit(measure);
-  return { ...i, unit, amount: roundAmount(fromServings(i.servings, unit, measure)) };
+  return { ...i, amount: { unit: defaultUnit(measureOf(i)), servings: Number(servings) } };
 };
 
 export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: () => void }) {
@@ -144,14 +178,16 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
   // Chosen before saving, so trying again after a lost reply doesn't make a second meal.
   const [id] = useState(() => meal?.id ?? crypto.randomUUID());
   const [name, setName] = useState(meal?.name ?? "");
-  const [makes, setMakes] = useState(meal ? num(meal.servings_made, 2) : "1");
+  // Null until typed in, so a saved meal keeps the exact number.
+  const [makesText, setMakes] = useState<string | null>(meal ? null : "1");
+  const makes = makesText ?? num(meal!.servings_made, 2);
   const [rows, setRows] = useState<Row[]>(() => (meal?.meal_items ?? []).map(toRow));
   const [adding, setAdding] = useState(!meal);
   const [picker, setPicker] = useState<"search" | "scan" | "new">("search");
   const [barcode, setBarcode] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  const makesN = Number(makes);
+  const makesN = makesText == null ? Number(meal!.servings_made) : typedNumber(makesText);
   const makesOk = Number.isFinite(makesN) && makesN > 0;
   const amountsOk = rows.every((r) => rowServings(r) > 0);
   const valid = name.trim() !== "" && makesOk && rows.length > 0 && amountsOk;
@@ -200,7 +236,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
               serving_label: r.serving_label,
               serving_amount: r.serving_amount,
               serving_unit: r.serving_unit,
-              servings: Math.round(rowServings(r) * 10000) / 10000,
+              servings: rowServings(r),
               kcal: r.kcal,
               protein: r.protein,
               carbs: r.carbs,
@@ -239,7 +275,13 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-lg font-bold">Add an ingredient</h2>
           {rows.length > 0 || meal ? (
-            <Button size="sm" onClick={() => setAdding(false)}>
+            <Button
+              size="sm"
+              onClick={() => {
+                setAdding(false);
+                setBarcode(null);
+              }}
+            >
               Cancel
             </Button>
           ) : (
@@ -251,7 +293,11 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
         <Segmented
           label="Find the ingredient by"
           value={picker}
-          onChange={setPicker}
+          onChange={(next) => {
+            // A barcode belongs to the food it was scanned for, not whatever is added next.
+            if (next !== picker) setBarcode(null);
+            setPicker(next);
+          }}
           options={[
             { value: "search", label: "Search" },
             { value: "scan", label: "Scan" },
@@ -269,7 +315,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
               }}
             />
           ) : null}
-          {picker === "new" ? <NewFoodForm barcode={barcode} onCreate={add} /> : null}
+          {picker === "new" ? <NewFoodForm barcode={barcode} onDropBarcode={() => setBarcode(null)} onCreate={add} /> : null}
         </div>
       </div>
     );
@@ -292,7 +338,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
             className={`${inputClass} num`}
             inputMode="decimal"
             value={makes}
-            onChange={(e) => setMakes(e.target.value.replace(/[^\d.]/g, ""))}
+            onChange={(e) => setMakes(numberChars(e.target.value))}
             aria-invalid={!makesOk}
           />
         </Field>
@@ -327,20 +373,16 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
                           inputMode="decimal"
                           aria-label={`Amount of ${r.name}`}
                           aria-invalid={s <= 0}
-                          value={r.amount}
-                          onChange={(e) => edit(r.id, { amount: e.target.value.replace(/[^\d.]/g, "") })}
+                          value={amountShown(r.amount, measureOf(r))}
+                          onChange={(e) => edit(r.id, { amount: typeAmount(r.amount, numberChars(e.target.value)) })}
                         />
                       </span>
                       {measureOf(r) ? (
                         <select
                           className={`${inputClass} h-11 min-w-0 flex-1`}
                           aria-label={`Unit for ${r.name}`}
-                          value={r.unit}
-                          onChange={(e) => {
-                            const unit = e.target.value as UnitId;
-                            // Keep the same real amount when switching units.
-                            edit(r.id, { unit, amount: roundAmount(fromServings(s > 0 ? s : 1, unit, measureOf(r))) });
-                          }}
+                          value={r.amount.unit}
+                          onChange={(e) => edit(r.id, { amount: switchUnit(r.amount, e.target.value as UnitId, measureOf(r)) })}
                         >
                           {unitsFor(measureOf(r)).map((u) => (
                             <option key={u} value={u}>

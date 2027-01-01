@@ -58,20 +58,22 @@ export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: st
   const afterLatest = recent.length ? addDays(recent[0].session_date, 1) : null;
   if (open) {
     slot = slotOf(open);
+    // One still going past midnight belongs to the day it started on, and so do the dates around it.
+    if (open.session_date < today) date = open.session_date;
   } else if (fromStart) {
     if (startsOn > today) {
       slot = 0;
       date = startsOn;
     } else {
       slot = daysBetween(startsOn, today);
-      // Today's day is already done, so what matters is tomorrow's.
-      if (last?.session_date === today && slotOf(last) === wrap(slot)) {
+      // Once today is trained, even as another day of the split, what matters is tomorrow's.
+      if (last?.session_date === today) {
         slot += 1;
         date = addDays(today, 1);
       }
     }
     // Dates before the start, or before anything was planned, were never missed.
-    const planned = afterLatest ?? (setAt ? ymd(new Date(setAt)) : today);
+    const planned = afterLatest ?? (setAt ? startsOn : today);
     missedFrom = planned > startsOn ? planned : startsOn;
   } else if (last) {
     // The split resumes the day after the latest workout of any kind.
@@ -89,6 +91,9 @@ export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: st
     slot = Math.max(0, days.findIndex(isTrainable));
   }
   if (routine.schedule_from && routine.schedule_from > missedFrom) missedFrom = routine.schedule_from;
+  // Before the start date was last chosen or cleared, the split fell on other dates than it does now.
+  const changed = setAt ? ymd(new Date(setAt)) : null;
+  if (changed && changed > missedFrom) missedFrom = changed;
 
   const missed: Schedule["missed"] = [];
   for (let back = Math.min(MAX_DAYS_BACK, daysBetween(missedFrom, today)); back > 0; back--) {
@@ -113,6 +118,23 @@ export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: st
     passFrom: addDays(date, passStart - slot),
     missed,
   };
+}
+
+/** The date the first day of the split falls on, this time round, counting a workout in progress as done. */
+export function dayOneDate(routine: Routine, recent: WorkoutSession[], today: string): string {
+  // One still open from before midnight is shown as today's, which would put its weekday out by one.
+  const done = recent.map((s) => (s.completed_at ? s : { ...s, completed_at: s.started_at }));
+  return scheduleOf(routine, done, today).passFrom;
+}
+
+/** Whether the split still falls on the dates its chosen start date gives it. */
+export const linesUp = (routine: Routine, recent: WorkoutSession[], today: string) =>
+  !routine.starts_on || daysBetween(routine.starts_on, dayOneDate(routine, recent, today)) % routine.routine_days.length === 0;
+
+/** When the round that today belongs to began, counting whole rounds of the split from a start date. */
+export function currentStart(startsOn: string, length: number, today: string): string {
+  const since = daysBetween(startsOn, today);
+  return since <= 0 ? startsOn : addDays(startsOn, Math.floor(since / length) * length);
 }
 
 /** Whether a workout has anything in it besides exercises marked skipped. */

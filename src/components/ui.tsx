@@ -1,9 +1,10 @@
 "use client";
 
+import type { UseQueryResult } from "@tanstack/react-query";
 import Link from "next/link";
 import { useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 
-type Variant = "primary" | "secondary" | "quiet" | "danger";
+type Variant = "primary" | "secondary" | "quiet" | "danger" | "destroy";
 
 const base =
   "inline-flex items-center justify-center gap-2 rounded-full font-semibold whitespace-nowrap select-none " +
@@ -15,6 +16,8 @@ const variants: Record<Variant, string> = {
   secondary: "bg-surface-2 text-ink hover:bg-surface-3",
   quiet: "text-ink-2 hover:bg-surface-2 hover:text-ink",
   danger: "text-bad hover:bg-bad-soft",
+  // The last step of something that deletes.
+  destroy: "bg-bad text-bg hover:opacity-85",
 };
 
 const sizes = { md: "h-12 px-5 text-base", sm: "h-9 px-3.5 text-sm", icon: "size-11", "icon-sm": "size-9" };
@@ -84,7 +87,9 @@ export function Panel({ children, className = "" }: { children: ReactNode; class
 
 export function ErrorNote({ error, retry }: { error: unknown; retry?: () => void }) {
   if (!error) return null;
-  const message = error instanceof Error ? error.message : String(error);
+  const raw = error instanceof Error ? error.message : String(error);
+  // Each browser has its own words for a request that never got through.
+  const message = /failed to fetch|load failed|networkerror|aborted|timed out/i.test(raw) ? "Couldn't connect. Check your signal and try again." : raw;
   return (
     <div role="alert" className="flex items-center justify-between gap-3 rounded-md bg-bad-soft px-3.5 py-3 text-sm text-bad">
       <span>{message}</span>
@@ -154,6 +159,24 @@ export function Segmented<T extends string>({
   );
 }
 
+/**
+ * Opens and shuts downwards over its contents, which stay where they are, at the pace of the weeks
+ * in History. Shut, they can't be reached. Something to show in its place goes in the same cell of
+ * a `grid`: above it, it would push the contents up or down.
+ */
+export function Fold({ open, children }: { open: boolean; children: ReactNode }) {
+  return (
+    <div
+      inert={!open}
+      className={`col-start-1 row-start-1 grid self-start transition-[grid-template-rows,opacity] ease-out-expo ${
+        open ? "grid-rows-[1fr] duration-300" : "grid-rows-[0fr] opacity-0 duration-[300ms,120ms]"
+      }`}
+    >
+      <div className="min-h-0 min-w-0 overflow-hidden">{children}</div>
+    </div>
+  );
+}
+
 export function SkeletonRows({ rows = 4 }: { rows?: number }) {
   return (
     <div aria-hidden className="space-y-2">
@@ -162,4 +185,15 @@ export function SkeletonRows({ rows = 4 }: { rows?: number }) {
       ))}
     </div>
   );
+}
+
+/** Stands in for a screen whose data has not arrived: loading, offline or failed, but never "empty". */
+export function NotLoaded({ queries, rows = 4 }: { queries: UseQueryResult[]; rows?: number }) {
+  const retry = () => queries.forEach((q) => q.refetch());
+  const error = queries.find((q) => q.error && q.data === undefined)?.error;
+  if (error) return <ErrorNote error={error} retry={retry} />;
+  if (queries.some((q) => q.data === undefined && q.fetchStatus === "paused")) {
+    return <p className="rounded-lg bg-surface p-5 text-ink-2">You&apos;re offline, so this can&apos;t load yet. It will as soon as you have signal.</p>;
+  }
+  return <SkeletonRows rows={rows} />;
 }

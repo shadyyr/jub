@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Fragment } from "react";
-import { ErrorNote, LinkButton, SkeletonRows } from "@/components/ui";
+import { LinkButton, NotLoaded } from "@/components/ui";
 import { addDays, dateRange, num, repRange, shortDate, weekNumber } from "@/lib/format";
 import { HISTORY_LIMIT, isSkippedDay, useRoutines, useWorkoutHistory } from "@/lib/hooks";
 import type { HistorySession, Routine } from "@/lib/types";
@@ -56,7 +56,12 @@ function buildSheet(sessions: HistorySession[], start: string, routine: Routine 
 
 /** Opens on the latest week, which is the last column. */
 function showLatestWeek(box: HTMLDivElement | null) {
-  if (box) box.scrollLeft = box.scrollWidth;
+  if (!box) return;
+  const max = box.scrollWidth - box.clientWidth;
+  // A few pixels past the start of a column would only hide the edge of its text.
+  const first = box.querySelector("th")?.offsetWidth ?? 0;
+  const starts = [...box.querySelectorAll<HTMLElement>("thead th")].slice(1).map((th) => th.offsetLeft - first);
+  box.scrollLeft = starts.find((x) => x <= max && max - x < 24) ?? max;
 }
 
 const line = "border-r border-b border-line";
@@ -66,11 +71,8 @@ export function HistorySheet() {
   const history = useWorkoutHistory();
   const routines = useRoutines();
 
-  if (history.isLoading || routines.isLoading) return <SkeletonRows rows={8} />;
-  if (history.error || routines.error) {
-    return <ErrorNote error={history.error ?? routines.error} retry={() => (history.refetch(), routines.refetch())} />;
-  }
-  const { start, sessions } = history.data!;
+  if (!history.data || !routines.data) return <NotLoaded queries={[history, routines]} rows={8} />;
+  const { start, sessions } = history.data;
   if (!start || sessions.length === 0) {
     return (
       <div className="rounded-lg bg-surface p-5">
@@ -81,7 +83,7 @@ export function HistorySheet() {
       </div>
     );
   }
-  const routine = routines.data?.find((r) => r.is_active) ?? routines.data?.[0];
+  const routine = routines.data.find((r) => r.is_active) ?? routines.data[0];
   const { days, weeks } = buildSheet(sessions, start, routine);
 
   return (

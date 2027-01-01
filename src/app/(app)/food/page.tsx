@@ -4,11 +4,12 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
-import { Button, ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows, inputClass } from "@/components/ui";
-import { addDays, dayLabel, num } from "@/lib/format";
+import { LargeNote, WeightNote, isLarge, looksLikeWeight } from "@/components/food-notes";
+import { Button, ErrorNote, LinkButton, NotLoaded, PageHeader, Panel, SkeletonRows, inputClass } from "@/components/ui";
+import { addDays, dayLabel, numberChars, typedNumber } from "@/lib/format";
 import { MoreNutrients } from "@/components/nutrients";
 import { sumNutrients } from "@/lib/nutrients";
-import { amountText } from "@/lib/units";
+import { amountText, exact, measureFromLabel, roundAmount, unitLabel, type BaseUnit } from "@/lib/units";
 import { useEntries, useProfile, useToday } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import { MEALS, type FoodEntry, type Macros, type Profile } from "@/lib/types";
@@ -45,8 +46,12 @@ function Diary() {
   const entries = useEntries(date);
   const [openId, setOpenId] = useState<string | null>(null);
 
-  const all = entries.data ?? [];
-  const eaten = total(all);
+  const all = entries.data;
+  const waiting = [entries, profile].filter((q) => q.data === undefined);
+  // Failed or offline, as opposed to on its way.
+  const stuck = waiting.some((q) => q.error || q.fetchStatus === "paused");
+  // A refresh that failed behind data that is still good to show.
+  const stale = [entries, profile].filter((q) => q.data !== undefined && q.error);
 
   return (
     <>
@@ -64,13 +69,24 @@ function Diary() {
         </Button>
       </PageHeader>
 
-      <ErrorNote error={entries.error ?? profile.error} retry={() => entries.refetch()} />
+      {stale.length ? (
+        <div className="mb-4">
+          <ErrorNote error={stale[0].error} retry={() => stale.forEach((q) => q.refetch())} />
+        </div>
+      ) : null}
 
-      {profile.data ? <Summary eaten={eaten} goal={profile.data} entries={all} /> : <div className="skeleton h-44" />}
+      {/* Until both are here there is nothing true to say about the day, so no zeros and no full budget. */}
+      {all && profile.data ? (
+        <Summary eaten={total(all)} goal={profile.data} entries={all} />
+      ) : stuck ? (
+        <NotLoaded queries={waiting} />
+      ) : (
+        <div className="skeleton h-44" />
+      )}
 
       <div key={date} className="anim-in mt-7 space-y-6">
-        {MEALS.map((meal) => {
-          const rows = all.filter((e) => e.meal === meal.id);
+        {all || !stuck ? MEALS.map((meal) => {
+          const rows = (all ?? []).filter((e) => e.meal === meal.id);
           const kcal = total(rows).kcal;
           return (
             <section key={meal.id} aria-labelledby={`meal-${meal.id}`}>
@@ -89,7 +105,7 @@ function Diary() {
                   Add
                 </LinkButton>
               </div>
-              {entries.isLoading ? (
+              {!all ? (
                 <div className="skeleton h-12" />
               ) : rows.length === 0 ? (
                 <p className="rounded-lg bg-surface px-4 py-3.5 text-sm text-ink-3">Nothing logged.</p>
@@ -101,7 +117,9 @@ function Diary() {
                         key={e.id}
                         entry={e}
                         open={openId === e.id}
+                        goal={profile.data?.calorie_goal ?? 2000}
                         onToggle={() => setOpenId(openId === e.id ? null : e.id)}
+                        onClose={() => setOpenId((id) => (id === e.id ? null : id))}
                       />
                     ))}
                   </ul>
@@ -109,7 +127,7 @@ function Diary() {
               )}
             </section>
           );
-        })}
+        }) : null}
       </div>
     </>
   );
@@ -125,7 +143,8 @@ function Summary({
   entries: FoodEntry[];
 }) {
   const more = sumNutrients(entries);
-  const remaining = goal.calorie_goal - eaten.kcal;
+  // From the rounded figure shown, so the sum on screen adds up.
+  const remaining = goal.calorie_goal - Math.round(eaten.kcal);
   const over = remaining < 0;
   const pct = goal.calorie_goal > 0 ? Math.min(100, (eaten.kcal / goal.calorie_goal) * 100) : 0;
   const fmt = (n: number) => Math.round(n).toLocaleString();
@@ -204,26 +223,44 @@ function Macro({ label, value, goal, color }: { label: string; value: number; go
   );
 }
 
-function EntryRow({ entry, open, onToggle }: { entry: FoodEntry; open: boolean; onToggle: () => void }) {
+type Portion = Pick<FoodEntry, "servings" | "logged_amount" | "logged_unit">;
+
+/** The amount as it was logged: 200 g, or 1.5 servings. */
+const loggedIn = (e: FoodEntry) =>
+  e.logged_amount && e.logged_unit ? { amount: Number(e.logged_amount), unit: e.logged_unit } : null;
+
+function EntryRow({
+  entry,
+  open,
+  goal,
+  onToggle,
+  onClose,
+}: {
+  entry: FoodEntry;
+  open: boolean;
+  goal: number;
+  onToggle: () => void;
+  onClose: () => void;
+}) {
   const qc = useQueryClient();
-  const [servings, setServings] = useState(String(entry.servings));
-  const invalidate = () => qc.invalidateQueries({ queryKey: ["entries", entry.entry_date] });
+  const key = ["entries", entry.entry_date];
+  const invalidate = () => qc.invalidateQueries({ queryKey: key });
+  const logged = loggedIn(entry);
 
   const save = useMutation({
-    mutationFn: async (s: number) =>
-      unwrap(await supabase.from("food_entries").update({ servings: s, logged_amount: null, logged_unit: null }).eq("id", entry.id).select().single()),
-    onSuccess: () => {
+    mutationFn: async (p: Portion) =>
+      unwrap(await supabase.from("food_entries").update(p).eq("id", entry.id).select("id").single()),
+    onSuccess: (_, p) => {
+      // Shown at once, so opening it again straight away starts from the new amount.
+      qc.setQueryData<FoodEntry[]>(key, (old) => old?.map((e) => (e.id === entry.id ? { ...e, ...p } : e)));
       invalidate();
-      onToggle();
+      onClose();
     },
   });
   const remove = useMutation({
     mutationFn: async () => unwrap(await supabase.from("food_entries").delete().eq("id", entry.id).select()),
     onSuccess: invalidate,
   });
-
-  const parsed = Number(servings);
-  const valid = Number.isFinite(parsed) && parsed > 0;
 
   return (
     <li>
@@ -238,9 +275,7 @@ function EntryRow({ entry, open, onToggle }: { entry: FoodEntry; open: boolean; 
           <span className="block truncate text-sm text-ink-2">
             {[
               entry.brand,
-              entry.logged_amount && entry.logged_unit
-                ? amountText(Number(entry.logged_amount), entry.logged_unit)
-                : `${num(entry.servings, 2)} × ${entry.serving_label}`,
+              logged ? amountText(logged.amount, logged.unit) : `${roundAmount(entry.servings)} × ${entry.serving_label}`,
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -255,30 +290,14 @@ function EntryRow({ entry, open, onToggle }: { entry: FoodEntry; open: boolean; 
         </span>
       </button>
       {open ? (
-        <form
-          className="anim-in flex items-end gap-2 border-t border-line px-4 py-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (valid) save.mutate(parsed);
-          }}
-        >
-          <label className="flex-1">
-            <span className="mb-1 block text-xs font-medium text-ink-2">Servings of {entry.serving_label}</span>
-            <input
-              className={`${inputClass} num`}
-              inputMode="decimal"
-              value={servings}
-              onChange={(e) => setServings(e.target.value)}
-              aria-invalid={!valid}
-            />
-          </label>
-          <Button type="submit" variant="primary" disabled={!valid || save.isPending}>
-            Save
-          </Button>
-          <Button variant="danger" size="icon" aria-label={`Delete ${entry.name}`} disabled={remove.isPending} onClick={() => remove.mutate()}>
-            <Trash2 size={18} aria-hidden />
-          </Button>
-        </form>
+        <EntryForm
+          entry={entry}
+          goal={goal}
+          saving={save.isPending}
+          onSave={(p) => (p ? save.mutate(p) : onClose())}
+          deleting={remove.isPending}
+          onDelete={() => remove.mutate()}
+        />
       ) : null}
       {save.error || remove.error ? (
         <div className="px-4 pb-3">
@@ -286,5 +305,85 @@ function EntryRow({ entry, open, onToggle }: { entry: FoodEntry; open: boolean; 
         </div>
       ) : null}
     </li>
+  );
+}
+
+/** Changes how much of an entry was had, in the unit it was logged in. */
+function EntryForm({
+  entry,
+  goal,
+  saving,
+  onSave,
+  deleting,
+  onDelete,
+}: {
+  entry: FoodEntry;
+  goal: number;
+  saving: boolean;
+  /** Null when nothing was changed. */
+  onSave: (p: Portion | null) => void;
+  deleting: boolean;
+  onDelete: () => void;
+}) {
+  const logged = loggedIn(entry);
+  // Null until something is typed: the box shows a rounded number, which is not a change.
+  const [typed, setTyped] = useState<string | null>(null);
+  // Set when servings typed here turn out to be grams or ml.
+  const [weighed, setWeighed] = useState<BaseUnit | null>(null);
+
+  const before = logged ? logged.amount : entry.servings;
+  const shown = typed ?? (logged ? String(logged.amount) : roundAmount(entry.servings));
+  const amount = typed == null ? before : typedNumber(typed);
+  const valid = Number.isFinite(amount) && amount > 0;
+  const serving = measureFromLabel(entry.serving_label);
+  const servings = !valid ? 0 : weighed && serving ? amount / serving.amount : logged ? (entry.servings * amount) / logged.amount : amount;
+  const changed = weighed != null || amount !== before;
+  const kcal = entry.kcal * servings;
+  const asWeight = changed && !logged && !weighed && !!serving && looksLikeWeight(servings);
+  const large = changed && valid && isLarge(kcal, goal);
+
+  const submit = () => {
+    if (!valid) return;
+    const unit = weighed ?? logged?.unit ?? null;
+    onSave(changed ? { servings: exact(servings), logged_amount: unit ? amount : null, logged_unit: unit } : null);
+  };
+
+  return (
+    <form
+      className="anim-in space-y-3 border-t border-line px-4 py-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+    >
+      <div className="flex items-end gap-2">
+        <label className="min-w-0 flex-1">
+          <span className="mb-1 block text-xs font-medium text-ink-2">
+            {weighed || logged ? `Amount, ${unitLabel(weighed ?? logged!.unit)}` : `Servings of ${entry.serving_label}`}
+          </span>
+          <input
+            className={`${inputClass} num`}
+            inputMode="decimal"
+            value={shown}
+            onChange={(e) => setTyped(numberChars(e.target.value))}
+            aria-invalid={!valid}
+          />
+        </label>
+        <Button type="submit" variant="primary" disabled={!valid || saving}>
+          Save
+        </Button>
+        <Button variant="danger" size="icon" aria-label={`Delete ${entry.name}`} disabled={deleting} onClick={onDelete}>
+          <Trash2 size={18} aria-hidden />
+        </Button>
+      </div>
+      {asWeight || large ? (
+        <ul className="-mx-4 space-y-2">
+          {asWeight ? (
+            <WeightNote typed={servings} label={entry.serving_label} unit={serving!.unit} onSwitch={() => setWeighed(serving!.unit)} />
+          ) : null}
+          {large ? <LargeNote kcal={kcal} goal={goal} before="saving" /> : null}
+        </ul>
+      ) : null}
+    </form>
   );
 }

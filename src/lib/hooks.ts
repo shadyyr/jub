@@ -1,9 +1,10 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { useAuth } from "@/components/providers";
 import { ymd } from "./format";
+import { useWaitingEdits } from "./split-edits";
 import { supabase, unwrap } from "./supabase";
 import type { Exercise, Food, FoodEntry, HistorySession, Profile, RecentSession, Routine, SavedMeal } from "./types";
 
@@ -26,7 +27,9 @@ export function useProfile() {
   return useQuery({
     queryKey: ["profile", user?.id],
     enabled: !!user,
-    staleTime: Infinity,
+    // Goals can be changed on another device, so look again on coming back to the app.
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
     queryFn: async (): Promise<Profile> => {
       const existing = unwrap(await supabase.from("profiles").select("*").eq("id", user!.id).maybeSingle());
       if (existing) return existing as Profile;
@@ -71,15 +74,22 @@ function sortRoutine(r: Routine): Routine {
   return r;
 }
 
-/** All routines, fully expanded and sorted. There are only ever a few. */
+/** All routines, fully expanded and sorted, with edits still being saved on top. There are only ever a few. */
 export function useRoutines() {
-  return useQuery({
+  const waiting = useWaitingEdits();
+  const query = useQuery({
     queryKey: ["routines"],
     queryFn: async () => {
       const rows = unwrap(await supabase.from("routines").select(ROUTINE_SELECT).order("created_at")) as unknown as Routine[];
       return rows.map(sortRoutine);
     },
+    select: useCallback(
+      (saved: Routine[]) => waiting.reduce((splits, e) => (e.patch ? e.patch(splits) : splits), saved),
+      [waiting],
+    ),
   });
+  // Workout only records missed days from a split that has settled.
+  return { ...query, isFetching: query.isFetching || waiting.length > 0 } as typeof query;
 }
 
 /** The latest workouts, newest first: enough to tell where the split has got to. */
@@ -105,7 +115,7 @@ const HISTORY_SELECT =
 
 /** One workout as it is in the database right now, or null if it is gone. */
 export const fetchWorkout = async (id: string) =>
-  unwrap(await supabase.from("workout_sessions").select(HISTORY_SELECT).eq("id", id).maybeSingle()) as unknown as HistorySession | null;
+  unwrap(await supabase.from("workout_sessions").select(HISTORY_SELECT).eq("id", id).retry(false).maybeSingle()) as unknown as HistorySession | null;
 
 /** A day that was missed altogether: nothing logged and every exercise skipped. */
 export const isSkippedDay = (s: HistorySession) =>

@@ -2,8 +2,9 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { User } from "@supabase/supabase-js";
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { isConfigured, supabase } from "@/lib/supabase";
+import { startImports } from "@/lib/import-job";
 import { startUnsaved } from "@/lib/unsaved";
 
 type Auth = { user: User | null; loading: boolean };
@@ -46,22 +47,28 @@ export function Providers({ children }: { children: React.ReactNode }) {
       }),
   );
   const [auth, setAuth] = useState<Auth>({ user: null, loading: isConfigured });
+  // Whose data is in the cache.
+  const owner = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isConfigured) return;
-    supabase.auth.getSession().then(({ data }) => {
-      setAuth({ user: data.session?.user ?? null, loading: false });
-    });
-    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
-      setAuth({ user: session?.user ?? null, loading: false });
-      if (event === "SIGNED_OUT") client.clear();
-    });
+    const set = (user: User | null) => {
+      // One account can also replace another without a sign-out, through an emailed link for example.
+      const id = user?.id ?? null;
+      if (owner.current && owner.current !== id) client.clear();
+      owner.current = id;
+      setAuth({ user, loading: false });
+    };
+    supabase.auth.getSession().then(({ data }) => set(data.session?.user ?? null));
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => set(session?.user ?? null));
     return () => sub.subscription.unsubscribe();
   }, [client]);
 
   // Sets logged without signal are sent as soon as there is some, whatever screen is open.
   const userId = auth.user?.id;
   useEffect(() => (userId ? startUnsaved(userId, client) : undefined), [userId, client]);
+  // The same goes for clearing up after an import that was cut off.
+  useEffect(() => (userId ? startImports(userId, client) : undefined), [userId, client]);
 
   // On phones, a tap that swaps the screen (picking a food, opening a form) can deliver a
   // second click to whatever button now sits under the finger. A real click always starts

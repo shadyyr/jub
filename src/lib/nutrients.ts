@@ -43,6 +43,19 @@ export function cleanNutrients(n: unknown): Nutrients {
 }
 
 /**
+ * A logged meal is one line, so the nutrients that some of its ingredients don't list are noted
+ * next to the figures. Without it, the diary would show an incomplete total as the whole one.
+ */
+export const withPartial = (n: Nutrients, missing: Partial<Record<NutrientKey, number>> | undefined): Nutrients => {
+  const keys = NUTRIENTS.map((d) => d.key).filter((k) => n[k] != null && (missing?.[k] ?? 0) > 0);
+  return keys.length ? ({ ...n, partial: keys } as Nutrients) : n;
+};
+const isPartial = (n: unknown, key: NutrientKey) => {
+  const keys = (n as { partial?: unknown } | null | undefined)?.partial;
+  return Array.isArray(keys) && keys.includes(key);
+};
+
+/**
  * Adds up nutrients across foods, each times its servings. `missing` counts, per
  * nutrient, the foods that don't list it, so a total can say it may be higher.
  */
@@ -52,8 +65,8 @@ export function sumNutrients(items: { nutrients?: Nutrients | null; servings: nu
   for (const { key } of NUTRIENTS) {
     for (const item of items) {
       const v = cleanNutrients(item.nutrients)[key];
-      if (v == null) missing[key] = (missing[key] ?? 0) + 1;
-      else total[key] = (total[key] ?? 0) + v * item.servings;
+      if (v == null || isPartial(item.nutrients, key)) missing[key] = (missing[key] ?? 0) + 1;
+      if (v != null) total[key] = (total[key] ?? 0) + v * item.servings;
     }
   }
   return { total, missing };

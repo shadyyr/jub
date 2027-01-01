@@ -3,7 +3,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { applyTheme, readTheme, useAuth, type ThemeChoice } from "@/components/providers";
-import { Button, ErrorNote, LinkButton, PageHeader, Segmented, SkeletonRows, inputClass } from "@/components/ui";
+import { Button, ErrorNote, LinkButton, NotLoaded, PageHeader, Segmented, inputClass } from "@/components/ui";
 import { useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
 import type { Profile } from "@/lib/types";
@@ -13,6 +13,16 @@ export default function SettingsPage() {
   const profile = useProfile();
   // This page only mounts in the browser after sign-in, so reading storage here is safe.
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
+  const signOut = useMutation({
+    // Works without signal, and leaves the user's other devices signed in.
+    networkMode: "always",
+    retry: 0,
+    mutationFn: async () => {
+      const { error } = await supabase.auth.signOut({ scope: "local" });
+      // Only worth saying if this device is still signed in; the rest sorts itself out.
+      if (error && (await supabase.auth.getSession()).data.session) throw new Error(error.message);
+    },
+  });
 
   return (
     <>
@@ -21,7 +31,7 @@ export default function SettingsPage() {
       <section aria-labelledby="goals">
         <h2 id="goals" className="mb-1 text-lg font-semibold">Daily goals</h2>
         <p className="mb-4 text-ink-2">The food diary measures each day against these.</p>
-        {profile.data ? <GoalsForm profile={profile.data} /> : profile.error ? <ErrorNote error={profile.error} /> : <SkeletonRows rows={2} />}
+        {profile.data ? <GoalsForm profile={profile.data} /> : <NotLoaded queries={[profile]} rows={2} />}
       </section>
 
       <section aria-labelledby="appearance" className="mt-10">
@@ -50,7 +60,14 @@ export default function SettingsPage() {
       <section aria-labelledby="account" className="mt-10">
         <h2 id="account" className="mb-1 text-lg font-semibold">Account</h2>
         <p className="mb-4 text-ink-2">Signed in as {user?.email}</p>
-        <Button onClick={() => supabase.auth.signOut()}>Sign out</Button>
+        <Button disabled={signOut.isPending} onClick={() => signOut.mutate()}>
+          Sign out
+        </Button>
+        {signOut.error ? (
+          <div className="mt-3">
+            <ErrorNote error={signOut.error} />
+          </div>
+        ) : null}
       </section>
 
       <DeleteAccount email={user?.email ?? ""} />
@@ -66,7 +83,8 @@ const FIELDS = [
   ["fiber_goal", "Fiber", "g", "At least this much"],
   ["added_sugar_goal", "Added sugar", "g", "No more than this"],
 ] as const;
-const MAX: Record<(typeof FIELDS)[number][0], number> = {
+type Goal = (typeof FIELDS)[number][0];
+const MAX: Record<Goal, number> = {
   calorie_goal: 20000,
   protein_goal: 20000,
   carb_goal: 20000,
@@ -77,18 +95,28 @@ const MAX: Record<(typeof FIELDS)[number][0], number> = {
 
 function GoalsForm({ profile }: { profile: Profile }) {
   const qc = useQueryClient();
-  const [v, setV] = useState(() => Object.fromEntries(FIELDS.map(([k]) => [k, String(profile[k])])) as Record<(typeof FIELDS)[number][0], string>);
+  // Only what has been typed here. The rest follows the profile, which another device may have changed.
+  const [typed, setTyped] = useState<Partial<Record<Goal, string>>>({});
+  const v = Object.fromEntries(FIELDS.map(([k]) => [k, typed[k] ?? String(profile[k])])) as Record<Goal, string>;
   const [saved, setSaved] = useState(false);
 
-  const parsed = Object.fromEntries(FIELDS.map(([k]) => [k, Number(v[k])])) as Record<(typeof FIELDS)[number][0], number>;
+  const parsed = Object.fromEntries(FIELDS.map(([k]) => [k, Number(v[k])])) as Record<Goal, number>;
   const valid = FIELDS.every(([k]) => v[k] !== "" && Number.isInteger(parsed[k]) && parsed[k] >= 0 && parsed[k] <= MAX[k]);
-  const dirty = FIELDS.some(([k]) => parsed[k] !== profile[k]);
+  const changes = Object.fromEntries(FIELDS.filter(([k]) => parsed[k] !== profile[k]).map(([k]) => [k, parsed[k]]));
+  const dirty = Object.keys(changes).length > 0;
   const macroKcal = parsed.protein_goal * 4 + parsed.carb_goal * 4 + parsed.fat_goal * 9;
 
   const save = useMutation({
-    mutationFn: async () => unwrap(await supabase.from("profiles").update(parsed).eq("id", profile.id).select().single()) as Profile,
-    onSuccess: (row) => {
+    // Says so when there is no signal, rather than sitting on "Saving…".
+    networkMode: "always",
+    mutationFn: async (sent: Partial<Record<Goal, number>>) =>
+      unwrap(await supabase.from("profiles").update(sent).eq("id", profile.id).select().single()) as Profile,
+    onSuccess: async (row, sent) => {
+      // A refresh that started before this save would put the old goals back.
+      await qc.cancelQueries({ queryKey: ["profile", profile.id] });
       qc.setQueryData(["profile", profile.id], row);
+      // Anything typed since it was sent stays.
+      setTyped((now) => Object.fromEntries(Object.entries(now).filter(([k, x]) => Number(x) !== sent[k as Goal])));
       setSaved(true);
     },
   });
@@ -97,7 +125,7 @@ function GoalsForm({ profile }: { profile: Profile }) {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (valid) save.mutate();
+        if (valid) save.mutate(changes);
       }}
     >
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -111,7 +139,7 @@ function GoalsForm({ profile }: { profile: Profile }) {
               inputMode="numeric"
               value={v[k]}
               onChange={(e) => {
-                setV({ ...v, [k]: e.target.value.replace(/\D/g, "") });
+                setTyped({ ...typed, [k]: e.target.value.replace(/\D/g, "") });
                 setSaved(false);
               }}
             />
@@ -189,7 +217,7 @@ function DeleteAccount({ email }: { email: string }) {
             <Button
               type="submit"
               disabled={!matches || remove.isPending}
-              className="bg-bad text-bg hover:bg-bad hover:opacity-85"
+              variant="destroy"
             >
               {remove.isPending ? "Deleting…" : "Delete my account"}
             </Button>
