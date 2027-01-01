@@ -124,7 +124,7 @@ export function MealsTab({
   );
 }
 
-type Row = Omit<MealItem, "servings" | "position"> & { key: number; amount: string; unit: UnitId };
+type Row = Omit<MealItem, "servings" | "position"> & { amount: string; unit: UnitId };
 
 const rowServings = (r: Row) => {
   const n = Number(r.amount);
@@ -132,16 +132,17 @@ const rowServings = (r: Row) => {
   return toServings(n, r.unit, measureOf(r));
 };
 
-let nextKey = 1;
 const toRow = (i: Omit<MealItem, "position">): Row => {
   const measure = measureOf(i);
   // Weigh it (or measure its volume) when the food says how big a serving is; otherwise count servings.
   const unit = defaultUnit(measure);
-  return { ...i, key: nextKey++, unit, amount: roundAmount(fromServings(i.servings, unit, measure)) };
+  return { ...i, unit, amount: roundAmount(fromServings(i.servings, unit, measure)) };
 };
 
 export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: () => void }) {
   const qc = useQueryClient();
+  // Chosen before saving, so trying again after a lost reply doesn't make a second meal.
+  const [id] = useState(() => meal?.id ?? crypto.randomUUID());
   const [name, setName] = useState(meal?.name ?? "");
   const [makes, setMakes] = useState(meal ? num(meal.servings_made, 2) : "1");
   const [rows, setRows] = useState<Row[]>(() => (meal?.meal_items ?? []).map(toRow));
@@ -162,6 +163,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
     setRows((old) => [
       ...old,
       toRow({
+        id: crypto.randomUUID(),
         name: f.name,
         brand: f.brand,
         serving_label: f.serving_label,
@@ -178,22 +180,19 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
     setAdding(false);
     setBarcode(null);
   };
-  const edit = (key: number, patch: Partial<Row>) => setRows((old) => old.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  const edit = (id: string, patch: Partial<Row>) => setRows((old) => old.map((r) => (r.id === id ? { ...r, ...patch } : r)));
 
   const save = useMutation({
     mutationFn: async () => {
-      let id = meal?.id;
-      if (id) {
-        unwrap(await supabase.from("meals").update({ name: name.trim(), servings_made: makesN }).eq("id", id).select("id"));
-        unwrap(await supabase.from("meal_items").delete().eq("meal_id", id).select("id"));
-      } else {
-        id = (unwrap(await supabase.from("meals").insert({ name: name.trim(), servings_made: makesN }).select("id").single()) as { id: string }).id;
-      }
+      unwrap(await supabase.from("meals").upsert({ id, name: name.trim(), servings_made: makesN }, { onConflict: "id" }).select("id"));
+      // Ingredients are changed in place, in one go, and only then are removed ones deleted. If the
+      // connection drops at any point, the meal still has its ingredients and saving again finishes it.
       unwrap(
         await supabase
           .from("meal_items")
-          .insert(
+          .upsert(
             rows.map((r, position) => ({
+              id: r.id,
               meal_id: id,
               position,
               name: r.name,
@@ -208,13 +207,21 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
               fat: r.fat,
               nutrients: r.nutrients ?? {},
             })),
+            { onConflict: "id" },
           )
           .select("id"),
       );
+      const kept = rows.map((r) => r.id).join(",");
+      unwrap(await supabase.from("meal_items").delete().eq("meal_id", id).not("id", "in", `(${kept})`).select("id"));
     },
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["meals"] });
       onDone();
+    },
+    onError: async () => {
+      // A new meal that got no further than its name is not worth keeping. Saving again makes it afresh.
+      if (!meal) await supabase.from("meals").delete().eq("id", id);
+      qc.invalidateQueries({ queryKey: ["meals"] });
     },
   });
 
@@ -301,7 +308,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
               {rows.map((r) => {
                 const s = rowServings(r);
                 return (
-                  <li key={r.key} className="py-3 pr-1.5 pl-4">
+                  <li key={r.id} className="py-3 pr-1.5 pl-4">
                     <div className="flex items-center gap-2">
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{r.name}</span>
@@ -309,7 +316,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
                           {[r.brand, `${Math.round(r.kcal * s)} kcal`].filter(Boolean).join(" · ")}
                         </span>
                       </span>
-                      <Button variant="quiet" size="icon-sm" aria-label={`Remove ${r.name}`} onClick={() => setRows(rows.filter((x) => x.key !== r.key))}>
+                      <Button variant="quiet" size="icon-sm" aria-label={`Remove ${r.name}`} onClick={() => setRows(rows.filter((x) => x.id !== r.id))}>
                         <X size={16} aria-hidden />
                       </Button>
                     </div>
@@ -321,7 +328,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
                           aria-label={`Amount of ${r.name}`}
                           aria-invalid={s <= 0}
                           value={r.amount}
-                          onChange={(e) => edit(r.key, { amount: e.target.value.replace(/[^\d.]/g, "") })}
+                          onChange={(e) => edit(r.id, { amount: e.target.value.replace(/[^\d.]/g, "") })}
                         />
                       </span>
                       {measureOf(r) ? (
@@ -332,7 +339,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
                           onChange={(e) => {
                             const unit = e.target.value as UnitId;
                             // Keep the same real amount when switching units.
-                            edit(r.key, { unit, amount: roundAmount(fromServings(s > 0 ? s : 1, unit, measureOf(r))) });
+                            edit(r.id, { unit, amount: roundAmount(fromServings(s > 0 ? s : 1, unit, measureOf(r))) });
                           }}
                         >
                           {unitsFor(measureOf(r)).map((u) => (
