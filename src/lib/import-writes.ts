@@ -1,6 +1,7 @@
 import { dateSpan, isEmptyDay, planImport, type ExistingWorkout, type ImportPlan, type PlannedSession, type PlanOptions } from "./run-import";
 import type { Sheet } from "./sheet-import";
 import { supabase } from "./supabase";
+import { hasUnsaved } from "./unsaved";
 
 // How an import reaches the database. The split is saved first under a working name and not in use,
 // then its workouts. One last change gives the split its name and puts it into use. So whatever
@@ -141,7 +142,8 @@ export async function settleImport(record: ImportRecord, journal: Journal): Prom
   if (!split && !own.length) return "cleared";
   // Workouts can't arrive before their split, so if it is gone it was deleted on purpose since.
   if (!split && !record.clearing) return "kept";
-  const ours = own.filter((w) => untouched(w, record)).map((w) => w.id);
+  // Sets logged here without signal count too, though the database has yet to hear of them.
+  const ours = own.filter((w) => untouched(w, record) && !hasUnsaved(w.id)).map((w) => w.id);
   const onSplit = split
     ? await inParts<{ id: string }>(
         split.routine_days.map((d) => d.id),

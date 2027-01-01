@@ -1,4 +1,4 @@
-import { parseYmd, typedNumber, ymd } from "./format";
+import { addDays, parseYmd, typedNumber, ymd } from "./format";
 
 // Turns a workout spreadsheet (as a grid of cell text) into a split plus logged sessions.
 // Expected shape, as in a typical lifting sheet:
@@ -273,11 +273,13 @@ function resolveDates(heads: DateText[], today: string, logged: boolean[]): stri
       return out;
     };
     if (known >= 0) return fill(thisYear);
-    // With no year anywhere, it is the latest one that puts nothing logged after today.
+    // With no year anywhere, it is the latest one that puts nothing logged after today. A few weeks
+    // past it are let through: people fill in the numbers they are aiming for, and those are left out.
+    const ahead = addDays(today, 21);
     for (let year = thisYear + 1; ; year--) {
       const out = fill(year);
       const done = out.filter((_, i) => logged[i] || !logged.includes(true)).sort();
-      if (done[logged.includes(true) ? done.length - 1 : 0] <= today || year < thisYear - 2) return out;
+      if ((done[0] <= today && (!logged.includes(true) || done[done.length - 1] <= ahead)) || year < thisYear - 2) return out;
     }
   };
   /** The usual number of days between one heading and the next. */
