@@ -212,6 +212,9 @@ input[type="number"]::-webkit-inner-spin-button {
 @keyframes rise-in {
   from { opacity: 0; transform: translateY(6px); }
 }
+@keyframes fade-in {
+  from { opacity: 0; }
+}
 @keyframes pop-in {
   from { opacity: 0; transform: scale(0.5); }
 }
@@ -222,6 +225,8 @@ input[type="number"]::-webkit-inner-spin-button {
 .anim-page { animation: page-in 320ms var(--ease-out-expo) backwards; }
 /* A piece of content appearing inside a screen. */
 .anim-in { animation: rise-in 240ms var(--ease-out-expo) backwards; }
+/* New words in the place of old ones, without moving. */
+.anim-fade { animation: fade-in 240ms ease-out backwards; }
 /* A small mark confirming something, like the better-than-last-time arrow. */
 .anim-pop { animation: pop-in 260ms var(--ease-out-expo) backwards; }
 /* A progress bar filling from empty when it first shows. */

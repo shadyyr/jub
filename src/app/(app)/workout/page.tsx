@@ -552,56 +552,62 @@ function ExerciseCard({
         </p>
       ) : null}
 
-      <Fold open={!!status}>
-        {/* A new key for each mark, so switching between the two brings in the new words. */}
-        <p key={marked} className="anim-in px-4 pb-4 text-sm text-ink-2">
-          Marked {marked === "injury" ? "as injury" : "skipped"} for this session. Nothing to log.
-        </p>
-      </Fold>
-      <Fold open={!status}>
-        <div aria-hidden className="grid grid-cols-[1.5rem_1fr_1fr] gap-2 px-4 text-xs font-semibold text-ink-2">
-          <span>Set</span>
-          <span>Weight, lb</span>
-          <span>Reps</span>
+      <div className="grid grid-cols-1">
+        {/* Always keeps its one line of room, which the sets cover, so only the sets change the card's height. */}
+        <div
+          inert={!status}
+          className={`col-start-1 row-start-1 transition-opacity ease-out-expo ${status ? "duration-300" : "opacity-0 duration-[120ms]"}`}
+        >
+          {/* A new key for each mark, so switching between the two brings in the new words. */}
+          <p key={marked} className="anim-fade px-4 pb-4 text-sm text-ink-2">
+            Marked {marked === "injury" ? "as injury" : "skipped"} for this session. Nothing to log.
+          </p>
         </div>
-        <ol className="px-4 pt-1 pb-1">
-          {Array.from({ length: rows }, (_, i) => {
-            const n = i + 1;
-            return (
-              <SetRow
-                key={n}
-                n={n}
-                added={n > initialRows}
-                name={rde.exercises.name}
-                log={logs.find((l) => l.set_number === n)}
-                ghost={lastSorted.find((l) => l.set_number === n) ?? lastSorted[lastSorted.length - 1]}
-                onSave={(w, r) => onSave(n, w, r)}
-                onClear={() => onClear(n)}
-              />
-            );
-          })}
-        </ol>
-        <div className="flex gap-2 px-4 pt-1 pb-4">
-          <Button size="sm" onClick={() => setAdded(rows + 1 - rde.target_sets)} disabled={rows >= 20}>
-            <Plus size={16} aria-hidden />
-            Add set
-          </Button>
-          {/* Only sets added beyond the plan can be taken away again. */}
-          {rows > rde.target_sets ? (
-            <Button
-              size="sm"
-              onClick={() => {
-                // The last row goes, and anything logged in it with it.
-                if (logs.some((l) => l.set_number === rows)) onClear(rows);
-                setAdded(rows - 1 - rde.target_sets);
-              }}
-            >
-              <Minus size={16} aria-hidden />
-              Remove set
+        <Fold open={!status}>
+          <div aria-hidden className="grid grid-cols-[1.5rem_1fr_1fr] gap-2 px-4 text-xs font-semibold text-ink-2">
+            <span>Set</span>
+            <span>Weight, lb</span>
+            <span>Reps</span>
+          </div>
+          <ol className="px-4 pt-1 pb-1">
+            {Array.from({ length: rows }, (_, i) => {
+              const n = i + 1;
+              return (
+                <SetRow
+                  key={n}
+                  n={n}
+                  added={n > initialRows}
+                  name={rde.exercises.name}
+                  log={logs.find((l) => l.set_number === n)}
+                  ghost={lastSorted.find((l) => l.set_number === n) ?? lastSorted[lastSorted.length - 1]}
+                  onSave={(w, r) => onSave(n, w, r)}
+                  onClear={() => onClear(n)}
+                />
+              );
+            })}
+          </ol>
+          <div className="flex gap-2 px-4 pt-1 pb-4">
+            <Button size="sm" onClick={() => setAdded(rows + 1 - rde.target_sets)} disabled={rows >= 20}>
+              <Plus size={16} aria-hidden />
+              Add set
             </Button>
-          ) : null}
-        </div>
-      </Fold>
+            {/* Only sets added beyond the plan can be taken away again. */}
+            {rows > rde.target_sets ? (
+              <Button
+                size="sm"
+                onClick={() => {
+                  // The last row goes, and anything logged in it with it.
+                  if (logs.some((l) => l.set_number === rows)) onClear(rows);
+                  setAdded(rows - 1 - rde.target_sets);
+                }}
+              >
+                <Minus size={16} aria-hidden />
+                Remove set
+              </Button>
+            ) : null}
+          </div>
+        </Fold>
+      </div>
     </Panel>
   );
 }

@@ -159,14 +159,20 @@ export function Segmented<T extends string>({
   );
 }
 
-/** Slides its contents open and shut, at the pace of the weeks in History. Shut, they can't be reached. */
+/**
+ * Opens and shuts downwards over its contents, which stay where they are, at the pace of the weeks
+ * in History. Shut, they can't be reached. Something to show in its place goes in the same cell of
+ * a `grid`: above it, it would push the contents up or down.
+ */
 export function Fold({ open, children }: { open: boolean; children: ReactNode }) {
   return (
     <div
       inert={!open}
-      className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out-expo ${open ? "grid-rows-[1fr]" : "grid-rows-[0fr] opacity-0"}`}
+      className={`col-start-1 row-start-1 grid self-start transition-[grid-template-rows,opacity] ease-out-expo ${
+        open ? "grid-rows-[1fr] duration-300" : "grid-rows-[0fr] opacity-0 duration-[300ms,120ms]"
+      }`}
     >
-      <div className="min-h-0 overflow-hidden">{children}</div>
+      <div className="min-h-0 min-w-0 overflow-hidden">{children}</div>
     </div>
   );
 }
