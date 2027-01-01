@@ -4,7 +4,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryR
 import { ArrowDown, ArrowUp, Check, Equal, Minus, Plus, SlidersHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button, ErrorNote, LinkButton, PageHeader, Panel, SkeletonRows } from "@/components/ui";
-import { addDays, num, parseYmd, repRange, shortDate, ymd } from "@/lib/format";
+import { addDays, monthDay, num, parseYmd, repRange, shortDate, ymd } from "@/lib/format";
 import { useExercises, useRecentSessions, useRoutines, useToday } from "@/lib/hooks";
 import { recordOf, scheduleOf, wasTrained } from "@/lib/schedule";
 import { supabase, unwrap } from "@/lib/supabase";
@@ -523,6 +523,7 @@ function ExerciseCard({
   const [initialRows] = useState(rows);
   const lastSorted = [...last].sort((a, b) => a.set_number - b.set_number);
   const from = lastSorted[0];
+  const otherwise = !!from && plannedOtherwise(from.day_name);
 
   return (
     <Panel>
@@ -531,19 +532,13 @@ function ExerciseCard({
           <h2 className="text-lg leading-snug font-bold">{rde.exercises.name}</h2>
           <p className="num text-sm text-ink-2">
             {planned ? `${rde.target_sets} × ${repRange(rde.rep_min, rde.rep_max, rde.to_failure)}` : "No longer on this day"}
-            {from ? (
+            {from && !otherwise ? (
               <span className="text-ink-3">
                 {" "}
                 · last on {from.day_name}, {shortDate(from.session_date)}
               </span>
             ) : null}
           </p>
-          {/* The grey numbers come from a day with its own target, so say what was done there. */}
-          {from && plannedOtherwise(from.day_name) ? (
-            <p className="num text-sm text-ink-3">
-              {lastSorted.length} {lastSorted.length === 1 ? "set" : "sets"} that day: {setsDone(lastSorted)}
-            </p>
-          ) : null}
         </div>
         <select
           aria-label={`Status for ${rde.exercises.name}`}
@@ -558,6 +553,12 @@ function ExerciseCard({
           <option value="injury">Injury</option>
         </select>
       </div>
+      {/* The grey numbers come from a day with its own target, so show all that was done there. */}
+      {otherwise ? (
+        <p className="num -mt-2 px-4 pb-3 text-sm text-ink-3">
+          {from.day_name}, {monthDay(from.session_date)}: <span className="text-ink-2">{setsDone(lastSorted)}</span>
+        </p>
+      ) : null}
 
       {status ? (
         <p className="px-4 pb-4 text-sm text-ink-2">
