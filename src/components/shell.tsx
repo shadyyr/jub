@@ -7,6 +7,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { useProfile } from "@/lib/hooks";
 import { isConfigured } from "@/lib/supabase";
+import { Notices } from "./notices";
 import { useAuth } from "./providers";
 import { Button, SkeletonRows } from "./ui";
 
@@ -68,6 +69,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-5xl">
+      <Notices />
       <nav aria-label="Main" className="sticky top-0 hidden h-dvh w-52 shrink-0 flex-col border-r border-line px-3 py-6 md:flex">
         <Link href="/food" className="mb-6 flex items-center gap-2.5 px-4 text-2xl font-extrabold tracking-tight">
           <Image src="/logo.png" alt="" width={30} height={30} priority />

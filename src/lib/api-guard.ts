@@ -28,7 +28,10 @@ export async function refuse(request: Request): Promise<Response | null> {
   const token = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const signIn = () => Response.json({ error: "Your sign-in has run out. Reload jub and try again." }, { status: 401 });
   if (!token || !url || !key) return signIn();
-  client ??= createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
+  client ??= createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    global: { fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(8_000) }) },
+  });
   // Checks the signature, here when the project's keys allow it and by asking Supabase otherwise.
   const { data, error } = await client.auth.getClaims(token);
   const user = data?.claims.role === "authenticated" ? data.claims.sub : null;

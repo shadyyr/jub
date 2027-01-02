@@ -229,6 +229,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
   const edit = (id: string, patch: Partial<Row>) => setRows((old) => old.map((r) => (r.id === id ? { ...r, ...patch } : r)));
 
   const save = useMutation({
+    meta: { failed: `Your meal ${name.trim()} wasn't saved.` },
     mutationFn: async () => {
       unwrap(await supabase.from("meals").upsert({ id, name: name.trim(), servings_made: makesN }, { onConflict: "id" }).select("id"));
       // Ingredients are changed in place, in one go, and only then are removed ones deleted. If the

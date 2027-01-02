@@ -371,7 +371,8 @@ function DayWorkout({
   // Sets with a weight and no reps, or the other way round, can't be saved. Finish mentions them once.
   const [unfinished, setUnfinished] = useState(0);
   const tryFinish = () => {
-    const halves = box.current?.querySelectorAll("[data-half]").length ?? 0;
+    // Not those put away behind a Skipped or Injury mark.
+    const halves = [...(box.current?.querySelectorAll("[data-half]") ?? [])].filter((row) => !row.closest("[inert]")).length;
     if (halves && !unfinished) return setUnfinished(halves);
     setUnfinished(0);
     finish.mutate();
@@ -711,14 +712,29 @@ function SetRow({
   const [left, setLeft] = useState(false);
   const half = !!draft && (draft.weight.trim() === "") !== (draft.reps.trim() === "");
   const type = (next: { weight: string; reps: string }) => {
+    stopWaiting.current();
     setDraft(next);
     setLeft(false);
   };
   /** Going from one box of the row to the other is not leaving it. */
   const leave = (e: React.FocusEvent<HTMLInputElement>) => {
     commit();
-    if (!e.currentTarget.closest("li")?.contains(e.relatedTarget)) setLeft(true);
+    if (e.currentTarget.closest("li")?.contains(e.relatedTarget)) return;
+    // The note takes up room. Shown during a tap, it would move the button being tapped from under it.
+    stopWaiting.current();
+    let timer = setTimeout(() => setLeft(true), 700);
+    const tapped = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => setLeft(true), 150);
+    };
+    window.addEventListener("pointerup", tapped, { once: true });
+    stopWaiting.current = () => {
+      clearTimeout(timer);
+      window.removeEventListener("pointerup", tapped);
+    };
   };
+  const stopWaiting = useRef(() => {});
+  useEffect(() => () => stopWaiting.current(), []);
 
   function commit() {
     if (!draft) return;

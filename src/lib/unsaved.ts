@@ -323,6 +323,9 @@ export const hasUnsaved = (sessionId: string) => {
   return u.sessions.some((s) => s.id === sessionId) || u.changes.some((c) => c.session_id === sessionId);
 };
 
+/** Whether a whole workout is still waiting to be sent, which makes its date look missed. */
+export const workoutsWaiting = () => read().sessions.length > 0;
+
 /** Forgets unsent changes to a workout, or to one exercise in it, because it is being deleted. */
 export function forgetUnsaved(sessionId: string, exerciseId?: string) {
   update((u) => ({

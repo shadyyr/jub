@@ -249,6 +249,7 @@ function EntryRow({
   const logged = loggedIn(entry);
 
   const save = useMutation({
+    meta: { failed: `Your change to ${entry.name} wasn't saved.` },
     mutationFn: async (p: Portion) =>
       unwrap(await supabase.from("food_entries").update(p).eq("id", entry.id).select("id").single()),
     onSuccess: (_, p) => {
@@ -259,6 +260,7 @@ function EntryRow({
     },
   });
   const remove = useMutation({
+    meta: { failed: `${entry.name} wasn't deleted.` },
     mutationFn: async () => unwrap(await supabase.from("food_entries").delete().eq("id", entry.id).select()),
     onSuccess: invalidate,
   });

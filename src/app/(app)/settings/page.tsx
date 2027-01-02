@@ -115,8 +115,7 @@ function GoalsForm({ profile }: { profile: Profile }) {
   const macroKcal = parsed.protein_goal * 4 + parsed.carb_goal * 4 + parsed.fat_goal * 9;
 
   const save = useMutation({
-    // Says so when there is no signal, rather than sitting on "Saving…".
-    networkMode: "always",
+    meta: { failed: "Your goals weren't saved." },
     mutationFn: async (sent: Partial<Record<Goal, number>>) =>
       unwrap(await supabase.from("profiles").update(sent).eq("id", profile.id).select().single()) as Profile,
     onSuccess: async (row, sent) => {

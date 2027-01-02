@@ -11,7 +11,7 @@ export const kcalFromMacros = (f: Pick<FoodDraft, "protein" | "carbs" | "fat">) 
 
 /** Foods that really can have no calories: drinks, and things sold for having none. */
 export const canBeZero = (f: Pick<FoodDraft, "serving_unit" | "name">) =>
-  f.serving_unit === "ml" || /\b(zero|diet|(?:sugar|calorie)[ -]?free|water|tea|coffee|salt|sweetener|stevia|gum|spices?|seasoning|vinegar|mustard)\b/i.test(f.name);
+  f.serving_unit === "ml" || /\b(zero|diet|(?:sugar|calorie)[ -]?free|water|tea|coffee|salt|sweetener|stevia|erythritol|monk ?fruit|xylitol|allulose|sucralose|splenda|gum|spices?|seasoning|vinegar|mustard)\b/i.test(f.name);
 
 const ALCOHOL = /\b(beer|ale|ipa|lager|stout|porter|pilsner|cider|wine|merlot|chardonnay|cabernet|pinot|prosecco|champagne|sake|vodka|gin|rum|whiske?y|bourbon|scotch|tequila|mezcal|brandy|cognac|liqueur|vermouth|cocktail|margarita|hard seltzer|spritz)\b/i;
 
@@ -36,7 +36,7 @@ export function foodIssues(f: FoodDraft): FoodIssue[] {
     issues.push({ kind: "macros-missing", text: "This listing says 0 calories, protein, carbs and fat. Its numbers may have been left blank." });
   } else if (f.kcal >= 40 && fromMacros === 0 && !alcoholic) {
     issues.push({ kind: "macros-missing", text: "This listing has calories but no protein, carbs or fat, so your macros won't count it." });
-  } else if (fromMacros > 0) {
+  } else if (fromMacros > 0 && !(f.kcal === 0 && canBeZero(f))) {
     const slack = Math.max(25, f.kcal * 0.35);
     // Fiber is counted in the carbs but gives the body little, so it may be left out of the calories.
     const least = fromMacros - Math.min(f.carbs, f.nutrients?.fiber ?? 0) * 4;

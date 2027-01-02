@@ -154,7 +154,8 @@ export function measureFromLabel(label: string): Measure | null {
     .toLowerCase()
     .replace(/[½⅓⅔¼¾⅛⅜⅝⅞]/g, (c) => ` ${FRACTIONS[c]}`)
     .replace(/fl\.?\s*oz\.?|fluid\s*ounces?/g, "floz")
-    // "2-3 cups" is not one amount, so neither end of it is taken for one.
+    // "2-3 cups" is not one amount, so neither end of it is taken for one. "1 - 30 g" is one of 30 g.
+    .replace(/(^|\s)1\s+[-–]\s+(?=\d)/g, "$1")
     .replace(/\d+(?:[.,]\d+)?\s*(?:-|–|to)\s*\d+(?:[.,]\d+)?(?=\s*[a-z])/g, "");
   // A metric amount in brackets is the most exact: "1 cup (240 ml)".
   const candidates = [...text.matchAll(/([1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?(?!\d)|\d+(?:[.,]\d+)?(?:\s+\d+\/\d+)?|\d+\/\d+)\s*([a-z][a-z.\s]*?[a-z.]?)(?=$|[\s)(,;])/g)];

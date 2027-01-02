@@ -14,7 +14,7 @@ import { HISTORY_LIMIT, fetchWorkout, isEmptyDay, isSkippedDay, useExercises, us
 import { settleMissed } from "@/lib/missed";
 import { sumNutrients, type Nutrients } from "@/lib/nutrients";
 import { supabase, unwrap } from "@/lib/supabase";
-import { forgetUnsaved, sendUnsaved } from "@/lib/unsaved";
+import { forgetUnsaved, sendUnsaved, workoutsWaiting } from "@/lib/unsaved";
 import type { HistorySession, RecentSession } from "@/lib/types";
 
 export default function HistoryPage() {
@@ -141,7 +141,7 @@ function Weeks() {
     // Missed days are worked out first, while this workout still counts. After it is gone its own
     // date would look like one of them.
     const routine = routines?.find((r) => r.is_active);
-    if (routine?.routine_days.length && recent) await settleMissed(routine, recent, today).catch(() => false);
+    if (routine?.routine_days.length && recent && !workoutsWaiting()) await settleMissed(routine, recent, today).catch(() => false);
     await must(supabase.from("workout_sessions").delete().eq("id", id));
     forgetUnsaved(id);
     qc.setQueryData<RecentSession[]>(["sessions-recent"], (old) => old?.filter((s) => s.id !== id));
@@ -173,7 +173,7 @@ function Weeks() {
   // Not repeated automatically: a second go would note what is left, not what was there, for the undo.
   const removeExercise = useMutation({
     retry: 0,
-    networkMode: "always",
+    meta: { failed: "That wasn't deleted from your history." },
     mutationFn: async ({ id, exerciseId, name }: { id: string; exerciseId: string; name: string }) => {
       const session = await latest(id);
       const others = new Set(
@@ -204,7 +204,7 @@ function Weeks() {
 
   const removeDay = useMutation({
     retry: 0,
-    networkMode: "always",
+    meta: { failed: "That wasn't deleted from your history." },
     mutationFn: async (id: string) => {
       const session = await latest(id);
       await deleteDay(id);

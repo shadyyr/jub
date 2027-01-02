@@ -6,6 +6,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { isConfigured, supabase } from "@/lib/supabase";
 import { startImports } from "@/lib/import-job";
 import { startUnsaved } from "@/lib/unsaved";
+import { clearNotices, watchSaves } from "./notices";
 
 type Auth = {
   user: User | null;
@@ -84,12 +85,19 @@ export function Providers({ children }: { children: React.ReactNode }) {
     const set = (user: User | null) => {
       // One account can also replace another without a sign-out, through an emailed link for example.
       const id = user?.id ?? null;
-      if (owner.current && owner.current !== id) client.clear();
+      if (owner.current && owner.current !== id) {
+        client.clear();
+        clearNotices();
+      }
       owner.current = id;
       setAuth({ user, loading: false, unreachable: false });
     };
     const look = async () => {
+      // Only an expired sign-in takes any time, as it has to be renewed. The library keeps trying for
+      // half a minute, so say something sooner. If it gets there in the end, the page opens by itself.
+      const slow = setTimeout(() => setAuth({ user: null, loading: false, unreachable: true }), 8_000);
       const { data, error } = await supabase.auth.getSession();
+      clearTimeout(slow);
       // An expired sign-in that could not be renewed just now is still a sign-in.
       if (!data.session && error?.name === "AuthRetryableFetchError") setAuth({ user: null, loading: false, unreachable: true });
       else set(data.session?.user ?? null);
@@ -111,6 +119,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
     watch.observe(document.head, { childList: true, subtree: true, attributes: true, attributeFilter: ["content"] });
     return () => watch.disconnect();
   }, []);
+
+  useEffect(() => watchSaves(client.getMutationCache()), [client]);
 
   // Sets logged without signal are sent as soon as there is some, whatever screen is open.
   const userId = auth.user?.id;

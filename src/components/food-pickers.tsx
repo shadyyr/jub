@@ -164,7 +164,7 @@ export function ScanTab({ onPick, onUnknown }: { onPick: (f: FoodDraft) => void;
     mutationFn: async (code: string): Promise<{ code: string; food: FoodDraft | null }> => {
       // A food you have logged before wins: your edits and no network lookup.
       const saved = unwrap(
-        await supabase.from("foods").select("*").in("barcode", barcodeForms(code)).order("last_used_at", { ascending: false }).limit(1),
+        await supabase.from("foods").select("*").in("barcode", barcodeForms(code)).order("last_used_at", { ascending: false }).limit(1).retry(false),
       ) as Food[];
       if (saved[0]) return { code, food: saved[0] };
       return { code, food: (await api<{ food: FoodDraft | null }>(`barcode=${code}`)).food };
@@ -558,6 +558,7 @@ export function Confirm({
   const sugarOver = !!profile && sugarAfter != null && sugarAfter > profile.added_sugar_goal;
 
   const log = useMutation({
+    meta: { failed: `${food.name} wasn't logged.` },
     mutationFn: async () => {
       let foodId = food.id ?? null;
       if (!saveFood) {
@@ -579,7 +580,9 @@ export function Confirm({
               .select("id")
               .in("barcode", barcodeForms(food.barcode))
               .order("last_used_at", { ascending: false })
-              .limit(1),
+              .limit(1)
+              // The save as a whole is tried again, so this alone is not, or a failure takes half a minute to show.
+              .retry(false),
           ) as { id: string }[];
           foodId = dupe[0]?.id ?? null;
           if (foodId) {
