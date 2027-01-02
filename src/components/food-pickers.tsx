@@ -11,11 +11,11 @@ import { Button, ErrorNote, Field, NotLoaded, Panel, inputClass } from "@/compon
 import { barcodeForms, canonicalBarcode } from "@/lib/barcode";
 import { num, numberChars, shortDate, typedNumber, ymd } from "@/lib/format";
 import { foodIssues, isPer100, labelUrl } from "@/lib/food-checks";
-import { hasWord, words } from "@/lib/food-words";
-import { NUTRIENTS, scaleNutrients, sumNutrients, type NutrientKey, type Nutrients, withPartial } from "@/lib/nutrients";
-import { useEntries, useMyFoods, useProfile } from "@/lib/hooks";
+import { words, wordsFound } from "@/lib/food-words";
+import { NUTRIENTS, asEdited, cleanNutrients, scaleNutrients, sumNutrients, type NutrientKey, type Nutrients, withPartial } from "@/lib/nutrients";
+import { FOODS_AT_HAND, useEntries, useMyFoods, useProfile } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
-import { MEALS, type Food, type FoodDraft, type Macros, type Meal } from "@/lib/types";
+import { MEALS, savedPart, type Food, type FoodDraft, type Macros, type Meal } from "@/lib/types";
 import {
   amountServings,
   amountShown,
@@ -76,8 +76,32 @@ function preferSaved(found: FoodDraft, mine: Food[]): FoodDraft {
   const code = found.barcode ? canonicalBarcode(found.barcode) : null;
   const saved = code ? mine.find((f) => f.barcode && canonicalBarcode(f.barcode) === code) : undefined;
   if (!saved || saved.serving_label !== found.serving_label) return found;
-  // Copies saved before nutrients were tracked have none; the listing may.
+  // Copies saved before nutrients were tracked have none; the listing may. None left after an edit means none.
   return Object.keys(saved.nutrients ?? {}).length ? saved : { ...saved, nutrients: found.nutrients };
+}
+
+/**
+ * The most recent foods are always at hand. Someone with more than that gets the rest once they look
+ * for something, so that an old food is found by the same rules and keeps its corrected numbers.
+ */
+function useAllFoods(mine: Food[] | undefined, looking: boolean) {
+  const rest = useQuery({
+    queryKey: ["foods", "all"],
+    enabled: looking && (mine?.length ?? 0) >= FOODS_AT_HAND,
+    staleTime: 5 * 60_000,
+    queryFn: async () => {
+      const all: Food[] = [];
+      // The database sends 1,000 at most at a time.
+      for (;;) {
+        const page = unwrap(
+          await supabase.from("foods").select("*").order("last_used_at", { ascending: false }).order("id").range(all.length, all.length + 999),
+        ) as Food[];
+        all.push(...page);
+        if (page.length < 1000) return all;
+      }
+    },
+  }).data;
+  return [...new Map([...(mine ?? []), ...(rest ?? [])].map((f) => [f.id, f])).values()];
 }
 
 export function SearchTab({ onPick }: { onPick: (f: FoodDraft) => void }) {
@@ -94,10 +118,11 @@ export function SearchTab({ onPick }: { onPick: (f: FoodDraft) => void }) {
 
   const needle = text.trim().toLowerCase();
   const wanted = words(needle);
-  const myMatches = (mine.data ?? []).filter((f) => {
+  const all = useAllFoods(mine.data, needle !== "" || submitted !== "");
+  const myMatches = all.filter((f) => {
     if (!needle || f.name.toLowerCase().includes(needle) || f.brand?.toLowerCase().includes(needle)) return true;
     const has = words(`${f.name} ${f.brand ?? ""}`);
-    return wanted.length > 0 && wanted.every((w) => hasWord(has, w));
+    return wanted.length > 0 && wordsFound(has, wanted).length === wanted.length;
   });
 
   return (
@@ -131,7 +156,7 @@ export function SearchTab({ onPick }: { onPick: (f: FoodDraft) => void }) {
           {remote.data === undefined ? (
             <NotLoaded queries={[remote]} />
           ) : remote.data.length ? (
-            <FoodList foods={remote.data.map((f) => preferSaved(f, mine.data ?? []))} onPick={onPick} />
+            <FoodList foods={remote.data.map((f) => preferSaved(f, all))} onPick={onPick} />
           ) : (
             <p className="text-ink-2">No matches with nutrition data. Try fewer words, or add it under New food.</p>
           )}
@@ -273,7 +298,7 @@ function MacroInputs({
 }) {
   return (
     <fieldset>
-      <legend className="mb-1.5 text-sm font-medium text-ink-2">{legend}</legend>
+      <legend className="[overflow-wrap:anywhere] mb-1.5 text-sm font-medium text-ink-2">{legend}</legend>
       <div className="grid grid-cols-4 gap-2">
         {(
           [
@@ -337,7 +362,7 @@ function EditNutrition({
     fat: String(food.fat),
   });
   const [extra, setExtra] = useState<NutrientText>(
-    () => Object.fromEntries(Object.entries(food.nutrients ?? {}).map(([k, x]) => [k, String(x)])) as NutrientText,
+    () => Object.fromEntries(Object.entries(cleanNutrients(food.nutrients)).map(([k, x]) => [k, String(x)])) as NutrientText,
   );
   const numbersOk = [...Object.values(macros), ...Object.values(extra)].every(isAmount);
   const nutrients = numbersOk ? typedNutrients(extra) : {};
@@ -355,12 +380,12 @@ function EditNutrition({
           protein: orZero(macros.protein),
           carbs: orZero(macros.carbs),
           fat: orZero(macros.fat),
-          nutrients,
+          nutrients: asEdited(nutrients),
         });
       }}
     >
       <div>
-        <h2 className="text-xl font-semibold">{food.name}</h2>
+        <h2 className="text-xl font-semibold [overflow-wrap:anywhere]">{food.name}</h2>
         <p className="text-ink-2">Copy these from the package. Leave blank anything it doesn&apos;t list.</p>
       </div>
       <MacroInputs
@@ -436,14 +461,14 @@ export function NewFoodForm({
         </p>
       ) : null}
       <Field label="Name">
-        <input className={inputClass} required value={v.name} onChange={set("name")} />
+        <input className={inputClass} required maxLength={200} value={v.name} onChange={set("name")} />
       </Field>
       <Field label="Brand (optional)">
-        <input className={inputClass} value={v.brand} onChange={set("brand")} />
+        <input className={inputClass} maxLength={200} value={v.brand} onChange={set("brand")} />
       </Field>
       <div className="grid grid-cols-2 gap-3 [&>*]:min-w-0">
         <Field label="Serving size" hint="As the label says it, e.g. 1 cup">
-          <input className={inputClass} value={v.serving} onChange={set("serving")} />
+          <input className={inputClass} maxLength={200} value={v.serving} onChange={set("serving")} />
         </Field>
         <Field
           label="Amount per serving"
@@ -495,18 +520,7 @@ export function NewFoodForm({
   );
 }
 
-export function Confirm({
-  food: listed,
-  newFoodId,
-  date,
-  initialMeal,
-  back,
-  onCancel,
-  saveFood = true,
-  missing,
-  onLogged,
-  onDone,
-}: {
+type ConfirmProps = {
   food: FoodDraft;
   /** The id to save a food made in New food under. */
   newFoodId?: string;
@@ -522,7 +536,56 @@ export function Confirm({
   onLogged?: () => Promise<unknown>;
   /** Once it is safely logged. */
   onDone?: () => void;
-}) {
+};
+
+/**
+ * The last step before the diary. What was tapped came from a list that may be hours old, so the saved
+ * food is read again here: numbers corrected since, maybe on another device, are the ones to log.
+ */
+export function Confirm(props: ConfirmProps) {
+  const { food: picked, newFoodId, saveFood = true } = props;
+  const codes = picked.barcode ? barcodeForms(picked.barcode) : [];
+  const latest = useQuery({
+    queryKey: ["food-now", picked.id ?? picked.barcode],
+    enabled: saveFood && !newFoodId && (!!picked.id || codes.length > 0),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchOnReconnect: false,
+    queryFn: async () => {
+      const q = supabase.from("foods").select("*");
+      const rows = await (picked.id ? q.eq("id", picked.id) : q.in("barcode", codes).order("last_used_at", { ascending: false }).limit(1)).retry(false);
+      return (unwrap(rows) as Food[])[0] ?? null;
+    },
+  });
+  const now = latest.data;
+  const food = !now
+    ? picked
+    : !picked.id
+      ? preferSaved(picked, [now])
+      : // The list may have filled in what a copy saved long ago doesn't have.
+        Object.keys(now.nutrients ?? {}).length || now.serving_label !== picked.serving_label
+        ? now
+        : { ...now, nutrients: picked.nutrients };
+  // Another serving makes an amount already typed mean something else, so that starts the form again.
+  return (
+    <ConfirmForm {...props} key={`${food.serving_label}|${food.serving_amount}|${food.serving_unit}`} food={food} checking={latest.isLoading} />
+  );
+}
+
+function ConfirmForm({
+  food: listed,
+  checking,
+  newFoodId,
+  date,
+  initialMeal,
+  back,
+  onCancel,
+  saveFood = true,
+  missing,
+  onLogged,
+  onDone,
+}: ConfirmProps & { checking: boolean }) {
   const router = useRouter();
   const qc = useQueryClient();
   const [meal, setMeal] = useState<Meal>(initialMeal);
@@ -531,7 +594,7 @@ export function Confirm({
   const [editing, setEditing] = useState(false);
   // Chosen before sending, so a save repeated after a lost reply lands on the same rows.
   const [ids] = useState(() => ({ food: newFoodId ?? crypto.randomUUID(), entry: crypto.randomUUID() }));
-  const food: FoodDraft = edits ? { ...listed, ...edits } : listed;
+  const food: FoodDraft = edits ? { ...listed, ...edits, unlisted: undefined } : listed;
   const measure = measureOf(food);
   const issues = foodIssues(food);
   // With no real serving, "1 serving" would silently mean 100 g, so ask for the amount instead.
@@ -588,7 +651,10 @@ export function Confirm({
           if (foodId) {
             // The saved copy may use another serving size, so the serving goes along with the numbers.
             const { serving_label, serving_amount, serving_unit } = food;
-            const corrected = edits ? { ...edits, serving_label, serving_amount, serving_unit } : {};
+            const serving = { serving_label, serving_amount, serving_unit };
+            // One typed in by hand may have been saved already by a try that got only that far, and been put right since.
+            const typed = newFoodId ? { name: food.name, brand: food.brand, kcal: food.kcal, protein: food.protein, carbs: food.carbs, fat: food.fat, nutrients: food.nutrients } : {};
+            const corrected = edits || newFoodId ? { ...typed, ...edits, ...serving } : {};
             unwrap(
               await supabase
                 .from("foods")
@@ -599,7 +665,7 @@ export function Confirm({
           }
         }
         if (!foodId) {
-          const saved = unwrap(await supabase.from("foods").upsert({ ...food, id: ids.food }, { onConflict: "id" }).select("id").single()) as { id: string };
+          const saved = unwrap(await supabase.from("foods").upsert({ ...savedPart(food), id: ids.food }, { onConflict: "id" }).select("id").single()) as { id: string };
           foodId = saved.id;
         }
       }
@@ -630,12 +696,11 @@ export function Confirm({
       await onLogged?.();
     },
     onSuccess: () => {
-      onDone?.();
       qc.invalidateQueries({ queryKey: ["entries", date] });
       qc.invalidateQueries({ queryKey: ["foods"] });
-      router.push(back);
     },
   });
+  const ready = valid && !checking && !log.isPending && !log.isSuccess;
 
   if (editing) {
     return (
@@ -655,12 +720,19 @@ export function Confirm({
       className="anim-in space-y-5"
       onSubmit={(e) => {
         e.preventDefault();
-        if (valid) log.mutate();
+        if (!ready) return;
+        // Tied to this screen, so someone who has gone elsewhere since isn't pulled away from it.
+        log.mutate(undefined, {
+          onSuccess: () => {
+            onDone?.();
+            router.push(back);
+          },
+        });
       }}
     >
       <div>
-        <h2 className="text-xl font-semibold">{food.name}</h2>
-        <p className="text-ink-2">
+        <h2 className="text-xl font-semibold [overflow-wrap:anywhere]">{food.name}</h2>
+        <p className="text-ink-2 [overflow-wrap:anywhere]">
           {[food.brand, per100 ? `per ${food.serving_label}` : `1 serving = ${food.serving_label}`].filter(Boolean).join(" · ")}
         </p>
       </div>
@@ -761,7 +833,7 @@ export function Confirm({
             </select>
           </Field>
         ) : (
-          <span className="pb-3 text-ink-2">× {food.serving_label}</span>
+          <span className="min-w-0 flex-1 pb-3 text-ink-2 [overflow-wrap:anywhere]">× {food.serving_label}</span>
         )}
       </div>
 
@@ -797,8 +869,9 @@ export function Confirm({
       <ErrorNote error={log.error} />
 
       <div className="flex gap-2">
-        <Button onClick={onCancel}>Back</Button>
-        <Button type="submit" variant="primary" disabled={!valid || log.isPending || log.isSuccess} className="flex-1">
+        {/* Going back can't stop what has been sent, so it waits for the answer. */}
+        <Button onClick={onCancel} disabled={log.isPending || log.isSuccess}>Back</Button>
+        <Button type="submit" variant="primary" disabled={!ready} className="flex-1">
           {/* Still busy until the diary has opened, which can take a moment. */}
           {log.isPending || log.isSuccess ? "Logging…" : "Log food"}
         </Button>

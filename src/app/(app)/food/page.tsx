@@ -1,18 +1,19 @@
 "use client";
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { LargeNote, WeightNote, isLarge, looksLikeWeight } from "@/components/food-notes";
 import { Button, ErrorNote, LinkButton, NotLoaded, PageHeader, Panel, SkeletonRows, inputClass } from "@/components/ui";
 import { addDays, dayLabel, isYmd, numberChars, typedNumber } from "@/lib/format";
+import { notice } from "@/components/notices";
 import { MoreNutrients } from "@/components/nutrients";
 import { sumNutrients } from "@/lib/nutrients";
-import { amountText, exact, measureFromLabel, roundAmount, unitLabel, type BaseUnit } from "@/lib/units";
+import { amountText, exact, measureFromLabel, measureOf, roundAmount, unitLabel, type BaseUnit } from "@/lib/units";
 import { useEntries, useProfile, useToday } from "@/lib/hooks";
 import { supabase, unwrap } from "@/lib/supabase";
-import { MEALS, type FoodEntry, type Macros, type Profile } from "@/lib/types";
+import { MEALS, type Food, type FoodEntry, type Macros, type Profile } from "@/lib/types";
 
 export default function FoodPage() {
   return (
@@ -251,8 +252,12 @@ function EntryRow({
   const save = useMutation({
     meta: { failed: `Your change to ${entry.name} wasn't saved.` },
     mutationFn: async (p: Portion) =>
-      unwrap(await supabase.from("food_entries").update(p).eq("id", entry.id).select("id").single()),
-    onSuccess: (_, p) => {
+      (unwrap(await supabase.from("food_entries").update(p).eq("id", entry.id).select("id")) as { id: string }[]).length > 0,
+    onSuccess: (there, p) => {
+      if (!there) {
+        notice(`gone:${entry.id}`, `${entry.name} was already deleted, maybe on another device.`);
+        return void invalidate();
+      }
       // Shown at once, so opening it again straight away starts from the new amount.
       qc.setQueryData<FoodEntry[]>(key, (old) => old?.map((e) => (e.id === entry.id ? { ...e, ...p } : e)));
       invalidate();
@@ -338,7 +343,22 @@ function EntryForm({
   const shown = typed ?? (logged ? String(logged.amount) : roundAmount(entry.servings));
   const amount = typed == null ? before : typedNumber(typed);
   const valid = Number.isFinite(amount) && amount > 0;
-  const serving = measureFromLabel(entry.serving_label);
+  // "1 cup" of cereal is 40 g, which only the food itself knows. Reading it as 240 ml would be a guess.
+  const food = useQuery({
+    queryKey: ["foods", "serving", entry.food_id],
+    enabled: !!entry.food_id && !logged,
+    retry: false,
+    queryFn: async () =>
+      (unwrap(await supabase.from("foods").select("serving_label,serving_amount,serving_unit").eq("id", entry.food_id!)) as Pick<
+        Food,
+        "serving_label" | "serving_amount" | "serving_unit"
+      >[])[0] ?? null,
+  });
+  const serving = !entry.food_id || (food.isFetched && /\d\s*(?:g|ml)\b/i.test(entry.serving_label))
+    ? measureFromLabel(entry.serving_label)
+    : food.data && food.data.serving_label === entry.serving_label
+      ? measureOf(food.data)
+      : null;
   const servings = !valid ? 0 : weighed && serving ? amount / serving.amount : logged ? (entry.servings * amount) / logged.amount : amount;
   const changed = weighed != null || amount !== before;
   const kcal = entry.kcal * servings;

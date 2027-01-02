@@ -50,6 +50,8 @@ export const withPartial = (n: Nutrients, missing: Partial<Record<NutrientKey, n
   const keys = NUTRIENTS.map((d) => d.key).filter((k) => n[k] != null && (missing?.[k] ?? 0) > 0);
   return keys.length ? ({ ...n, partial: keys } as Nutrients) : n;
 };
+/** Marks figures the person went over themselves, so what they took out isn't filled in again from a listing. */
+export const asEdited = (n: Nutrients): Nutrients => ({ ...n, edited: true }) as Nutrients;
 const isPartial = (n: unknown, key: NutrientKey) => {
   const keys = (n as { partial?: unknown } | null | undefined)?.partial;
   return Array.isArray(keys) && keys.includes(key);
