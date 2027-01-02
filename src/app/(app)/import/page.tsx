@@ -285,11 +285,13 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
   const isProgram = sheet.cells.every((row, r) => !exerciseOf.has(r) || row.slice(WEEK_COL).every((c) => c.trim() === ""));
   // A log with no days in it is not a split to train from, and would count every other day as missed.
   const makeActive = job.choices.makeActive ?? (training.length > 1 && (plan.sessions.length > 0 || isProgram));
-  // One real set, to say in words how the two numbers in a cell were taken.
+  // One real set, to say in words how the two numbers in a cell were taken. The one with the most
+  // reps, as that is where taking them the wrong way round looks wrong.
   const example = training
     .flatMap((d) => d.exercises)
-    .flatMap((ex) => sheet.weeks.slice(0, weeks).map((_, w) => ({ ex, w, set: loggedSets(sheet, ex, w, plateLb).sets.find((s) => s.weight > 0) })))
-    .find((x) => x.set);
+    .flatMap((ex) => sheet.weeks.slice(0, weeks).map((_, w) => ({ ex, w, set: loggedSets(sheet, ex, w, plateLb).sets.filter((s) => s.weight > 0).sort((a, b) => b.reps - a.reps)[0] })))
+    .filter((x) => x.set)
+    .sort((a, b) => b.set!.reps - a.set!.reps)[0];
   const looksLikePlan = [...a.unreadable].filter(inUse).some((key) => {
     const [r, c] = key.split(":").map(Number);
     return c >= WEEK_COL && !!parseTarget(sheet.cells[r][c]);
@@ -522,7 +524,7 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
 
       <div className="mt-7 grid gap-4 sm:grid-cols-2">
         <Field label="Name for this split">
-          <input className={inputClass} value={name} onChange={(e) => chooseImport({ name: e.target.value })} />
+          <input className={inputClass} maxLength={200} value={name} onChange={(e) => chooseImport({ name: e.target.value })} />
         </Field>
         {sheet.weeks.length ? (
           <Field
