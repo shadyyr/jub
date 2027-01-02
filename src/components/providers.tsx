@@ -1,6 +1,6 @@
 "use client";
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import type { User } from "@supabase/supabase-js";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { isConfigured, supabase } from "@/lib/supabase";
@@ -18,6 +18,21 @@ type Auth = {
 };
 const AuthContext = createContext<Auth>({ user: null, loading: true, unreachable: false, retry: () => {} });
 export const useAuth = () => useContext(AuthContext);
+
+/**
+ * After one person leaves, the page is loaded anew before anyone else can use it. Something of theirs
+ * may still be on its way, and a second try of it would be saved under the next person's name.
+ */
+let leaving = false;
+function startAfresh() {
+  if (leaving) return;
+  leaving = true;
+  // A moment later, as the question about unsaved changes is taken down first. It has been answered by then.
+  const go = () => setTimeout(() => window.location.reload(), 50);
+  // Without signal there would be no page to load, and nobody can sign in until there is.
+  if (navigator.onLine) go();
+  else window.addEventListener("online", go, { once: true });
+}
 
 /**
  * Starts over. The sign-in library goes on giving a failed answer for a minute, so asking it again
@@ -51,18 +66,28 @@ function paintBar(t: ThemeChoice) {
 
 export function applyTheme(t: ThemeChoice) {
   paintBar(t);
+  if (t === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = t;
   try {
-    if (t === "system") {
-      localStorage.removeItem("jub-theme");
-      delete document.documentElement.dataset.theme;
-    } else {
-      localStorage.setItem("jub-theme", t);
-      document.documentElement.dataset.theme = t;
-    }
+    if (t === "system") localStorage.removeItem("jub-theme");
+    else localStorage.setItem("jub-theme", t);
   } catch {
     /* storage blocked: theme still applies for this page view */
   }
 }
+
+// Coming back counts from either a hidden tab or another window. Someone logging on their phone beside
+// an open laptop never hides the tab, and would find it out of date.
+focusManager.setEventListener((back) => {
+  if (typeof window === "undefined") return;
+  const look = () => back();
+  window.addEventListener("visibilitychange", look);
+  window.addEventListener("focus", look);
+  return () => {
+    window.removeEventListener("visibilitychange", look);
+    window.removeEventListener("focus", look);
+  };
+});
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [client] = useState(
@@ -72,7 +97,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
           queries: { staleTime: 30_000, retry: 1, refetchOnWindowFocus: false },
           // Without signal a save fails and says so. The default is to wait in silence and save later,
           // maybe long after the person has given up on it and done it again.
-          mutations: { retry: 2, networkMode: "always" },
+          mutations: { retry: (count) => !leaving && count < 2, networkMode: "always" },
         },
       }),
   );
@@ -88,6 +113,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
       if (owner.current && owner.current !== id) {
         client.clear();
         clearNotices();
+        startAfresh();
       }
       owner.current = id;
       setAuth({ user, loading: false, unreachable: false });

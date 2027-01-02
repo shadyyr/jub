@@ -5,12 +5,14 @@ import { useRef, useState } from "react";
 import { applyTheme, readTheme, useAuth, type ThemeChoice } from "@/components/providers";
 import { Button, ErrorNote, LinkButton, NotLoaded, PageHeader, Segmented, inputClass } from "@/components/ui";
 import { useProfile } from "@/lib/hooks";
-import { editsSaved } from "@/lib/split-edits";
+import { QUEUE, editsSaved } from "@/lib/split-edits";
 import { supabase, unwrap } from "@/lib/supabase";
+import { forgetDevice } from "@/lib/unsaved";
 import type { Profile } from "@/lib/types";
 
 export default function SettingsPage() {
   const { user } = useAuth();
+  const qc = useQueryClient();
   const profile = useProfile();
   // This page only mounts in the browser after sign-in, so reading storage here is safe.
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
@@ -22,7 +24,9 @@ export default function SettingsPage() {
     retry: 0,
     mutationFn: async () => {
       // Edits to the split live only in this tab until they are saved, so give them a moment.
-      if (!warned.current && !(await editsSaved(5_000))) {
+      // That counts putting something back and making a new split too.
+      const unsaved = async () => !(await editsSaved(5_000)) || qc.isMutating({ mutationKey: QUEUE.mutationKey }) > 0;
+      if (!warned.current && (await unsaved())) {
         warned.current = true;
         throw new Error("Changes to your split are still being saved. Wait until you have signal, or sign out again to drop them.");
       }
@@ -78,7 +82,7 @@ export default function SettingsPage() {
         ) : null}
       </section>
 
-      <DeleteAccount email={user?.email ?? ""} />
+      <DeleteAccount id={user?.id ?? ""} email={user?.email ?? ""} />
     </>
   );
 }
@@ -174,7 +178,7 @@ function GoalsForm({ profile }: { profile: Profile }) {
   );
 }
 
-function DeleteAccount({ email }: { email: string }) {
+function DeleteAccount({ id, email }: { id: string; email: string }) {
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
   const matches = typed.trim().toLowerCase() === "delete";
@@ -185,6 +189,8 @@ function DeleteAccount({ email }: { email: string }) {
       if (error) throw new Error(error.message);
       // The account no longer exists, so only the copy of the session on this device is left to clear.
       await supabase.auth.signOut({ scope: "local" });
+      // Nor will what was waiting to be sent ever be needed. Last, so that nothing writes it again.
+      forgetDevice(id);
     },
   });
 
