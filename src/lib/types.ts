@@ -48,7 +48,21 @@ export type Food = Macros & {
 };
 
 /** A food that may not be saved yet (search result, scan, or new custom food). */
-export type FoodDraft = Omit<Food, "id"> & { id?: string };
+export type FoodDraft = Omit<Food, "id"> & {
+  id?: string;
+  /** From a listing, and not saved with the food: which macros it leaves out. */
+  unlisted?: ("protein" | "carbs" | "fat")[];
+  /** From a listing, and not saved with the food: whether it says there is alcohol in it. */
+  alcohol?: boolean;
+};
+
+/** What of a food is saved. */
+export const savedPart = (f: FoodDraft): Omit<FoodDraft, "unlisted" | "alcohol"> => {
+  const row = { ...f };
+  delete row.unlisted;
+  delete row.alcohol;
+  return row;
+};
 
 export type FoodEntry = Macros & {
   id: string;

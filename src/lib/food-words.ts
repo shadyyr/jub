@@ -4,7 +4,7 @@
 /** Words that say nothing about which food it is. */
 const FILLER = new Set(["and", "with", "of", "the"]);
 
-const SPELLINGS: Record<string, string> = { yoghurt: "yogurt", yoghourt: "yogurt" };
+const SPELLINGS: Record<string, string> = { yoghurt: "yogurt", yoghourt: "yogurt", mayo: "mayonnaise", humu: "hummu", houmou: "hummu" };
 
 /** Scripts written without spaces, where a word can sit inside a longer run. */
 const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
@@ -37,5 +37,15 @@ export function words(text: string): string[] {
   return telling.length ? telling : all;
 }
 
+/** Every two or three neighbouring words run together, as in "redbull" for "Red Bull". */
+const joined = (list: string[]) => list.flatMap((_, i) => [2, 3].filter((n) => i + n <= list.length).map((n) => list.slice(i, i + n)));
+
+/** The searched words found in a food's words, whichever of the two writes them as one. */
+export function wordsFound(list: string[], wanted: string[]): string[] {
+  const runs = joined(list).map((r) => r.join(""));
+  const split = new Set(joined(wanted).filter((r) => list.includes(r.join(""))).flat());
+  return wanted.filter((w) => hasWord(list, w) || runs.includes(w) || split.has(w));
+}
+
 /** Whether a searched word is among a food's words. */
-export const hasWord = (list: string[], w: string) => list.includes(w) || (UNSPACED.test(w) && list.some((x) => x.includes(w)));
+const hasWord = (list: string[], w: string) => list.includes(w) || (UNSPACED.test(w) && list.some((x) => x.includes(w)));
