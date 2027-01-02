@@ -26,6 +26,8 @@ declare module "@tanstack/react-query" {
   }
 }
 
+const failedText = (failed: string) => `${failed} Check your signal and try again.`;
+
 /** Notes which saves still have a screen showing them, and speaks up for those that don't. */
 export function watchSaves(cache: MutationCache) {
   const watched = new Map<Mutation<unknown, unknown, unknown>, number>();
@@ -36,10 +38,19 @@ export function watchSaves(cache: MutationCache) {
     if (e.type === "observerRemoved") watched.set(m, (watched.get(m) ?? 1) - 1);
     if (e.type === "removed") watched.delete(m);
     if (e.type === "updated" && e.action.type === "error" && !watched.get(m) && m.meta?.failed) {
-      set([...notices, { key: String(m.mutationId), message: `${m.meta.failed} Check your signal and try again.` }]);
+      const message = failedText(m.meta.failed);
+      set([...notices.filter((n) => n.message !== message), { key: String(m.mutationId), message }]);
+    }
+    // Done after all, on a later try.
+    if (e.type === "updated" && e.action.type === "success" && m.meta?.failed) {
+      const message = failedText(m.meta.failed);
+      if (notices.some((n) => n.message === message)) set(notices.filter((n) => n.message !== message));
     }
   });
 }
+
+/** For a screen that can have been left by the time it knows. */
+export const notice = (key: string, message: string) => set([...notices.filter((n) => n.key !== key), { key, message }]);
 
 /** One person's messages are nobody else's. */
 export const clearNotices = () => notices.length && set(NONE);
@@ -53,5 +64,5 @@ export function Notices() {
     () => notices,
     () => NONE,
   );
-  return <UndoToast toast={null} onClose={() => {}} failures={failures} onDismiss={(key) => set(notices.filter((n) => n.key !== key))} />;
+  return <UndoToast toast={null} onClose={() => {}} failures={failures} onDismiss={(key) => set(key ? notices.filter((n) => n.key !== key) : NONE)} />;
 }

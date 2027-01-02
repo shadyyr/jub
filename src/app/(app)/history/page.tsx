@@ -184,8 +184,22 @@ function Weeks() {
       if (emptiesDay) {
         await deleteDay(session.id);
       } else {
-        await must(supabase.from("set_logs").delete().eq("session_id", session.id).eq("exercise_id", exerciseId));
-        await must(supabase.from("session_exercise_status").delete().eq("session_id", session.id).eq("exercise_id", exerciseId));
+        try {
+          // The sets go last, so that a connection lost in between never takes them.
+          await must(supabase.from("session_exercise_status").delete().eq("session_id", session.id).eq("exercise_id", exerciseId));
+          await must(supabase.from("set_logs").delete().eq("session_id", session.id).eq("exercise_id", exerciseId));
+        } catch (e) {
+          // Some of it may be gone all the same, when it was only the answer that got lost.
+          setToast({
+            id: Date.now(),
+            message: `${name} may be partly removed.`,
+            undo: async () => {
+              await restoreRows(session, exerciseId);
+              await refresh(session.id);
+            },
+          });
+          throw e;
+        }
         forgetUnsaved(session.id, exerciseId);
       }
       await refresh(session.id);
@@ -225,7 +239,7 @@ function Weeks() {
   const { start, sessions } = q.data;
   const overlays = (
     <>
-      <UndoToast toast={toast} onClose={() => setToast(null)} />
+      <UndoToast toast={toast} onClose={(id) => setToast((t) => (t?.id === id ? null : t))} />
       <ConfirmDeleteDay
         session={confirming}
         busy={removeDay.isPending}
