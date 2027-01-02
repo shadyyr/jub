@@ -1,5 +1,5 @@
 import { addDays } from "./format";
-import { scheduleOf } from "./schedule";
+import { missedSince } from "./schedule";
 import { supabase } from "./supabase";
 import type { RecentSession, Routine } from "./types";
 
@@ -11,7 +11,7 @@ import type { RecentSession, Routine } from "./types";
 export async function settleMissed(routine: Routine, recent: RecentSession[], today: string): Promise<boolean> {
   const through = addDays(today, -1);
   if (routine.skips_through && routine.skips_through >= through) return false;
-  const { missed } = scheduleOf(routine, recent, today);
+  const missed = missedSince(routine, recent, today);
   const { data } = await supabase.rpc("mark_missed_days", { p_routine: routine.id, p_through: through, p_days: missed });
   return !!data;
 }

@@ -22,6 +22,8 @@ import {
   useUnsaved,
   withUnsaved,
   type StatusRow,
+  giveNumbers,
+  isKept,
 } from "@/lib/unsaved";
 import type {
   ExerciseStatus,
@@ -171,11 +173,12 @@ function Workout({ today }: { today: string }) {
         </p>
       ) : null}
 
-      {day.is_rest ? (
+      {/* What was logged stays in reach, whatever the day has been changed to since. */}
+      {day.is_rest && !session && !past ? (
         <p className="rounded-lg bg-surface p-5 text-ink-2">
           Rest day. Pick another day above if you are training anyway.
         </p>
-      ) : day.routine_day_exercises.length === 0 ? (
+      ) : day.routine_day_exercises.length === 0 && !session && !past ? (
         <div className="rounded-lg bg-surface p-5">
           <p className="text-ink-2">{day.name} has no exercises yet.</p>
           <LinkButton href="/routine" className="mt-3">
@@ -198,7 +201,10 @@ function Workout({ today }: { today: string }) {
             <p className="mb-4 rounded-md bg-surface-2 px-3.5 py-3 text-sm text-ink-2">{note} Anything you log here counts for today.</p>
           ) : null}
           <DayWorkout
-            key={past?.id ?? day.id}
+            // Today's stays the same one when another device turns out to have started or finished it.
+            key={past && past.session_date !== today ? past.id : `${day.id}${again === day.id ? " again" : ""}`}
+            // While something is being typed here, another device's workout must not change the page to its day.
+            onTouched={() => setChosen(day.id)}
             day={day}
             days={days}
             session={past ?? session}
@@ -305,6 +311,7 @@ function DayWorkout({
   days,
   session,
   past,
+  onTouched,
   onFinished,
 }: {
   day: RoutineDay;
@@ -313,6 +320,7 @@ function DayWorkout({
   session: WorkoutSession | null;
   /** The date of a workout that is already over, when that is what is being looked at. */
   past: string | null;
+  onTouched: () => void;
   onFinished: () => void;
 }) {
   const qc = useQueryClient();
@@ -328,11 +336,13 @@ function DayWorkout({
 
   const sets = useQuery({
     queryKey: ["sets", sessionId],
+    refetchOnWindowFocus: "always",
     enabled: onServer,
     queryFn: async () => unwrap(await supabase.from("set_logs").select("*").eq("session_id", sessionId!)) as SetLog[],
   });
   const statuses = useQuery({
     queryKey: ["status", sessionId],
+    refetchOnWindowFocus: "always",
     enabled: onServer,
     queryFn: async () =>
       unwrap(
@@ -406,7 +416,16 @@ function DayWorkout({
     },
   });
 
-  if (onServer && (!sets.data || !statuses.data)) return <NotLoaded queries={[sets, statuses]} rows={5} />;
+  // Another device may have used the numbers of sets typed here before its own arrived.
+  const arrived = sets.data;
+  useEffect(() => {
+    if (sessionId && arrived) giveNumbers(sessionId, arrived);
+  }, [sessionId, arrived]);
+
+  // Once a box has been used the rows stay, even if a workout from another device has to be loaded into them.
+  const [touched, setTouched] = useState(false);
+  const loaded = !onServer || (!!sets.data && !!statuses.data);
+  if (!loaded && !touched) return <NotLoaded queries={[sets, statuses]} rows={5} />;
 
   const logged = applySets(sets.data ?? [], unsent);
   const marked = applyStatuses(statuses.data ?? [], unsent);
@@ -440,7 +459,15 @@ function DayWorkout({
 
       <UnsavedNote />
 
-      <div ref={box} onChange={() => setUnfinished(0)} className="anim-in space-y-4">
+      <div
+        ref={box}
+        onChange={() => setUnfinished(0)}
+        onFocus={() => {
+          setTouched(true);
+          onTouched();
+        }}
+        className="anim-in space-y-4"
+      >
         {[
           ...planned.map((rde) => ({ rde, planned: true })),
           ...extra.map(({ id, name }) => ({
@@ -466,7 +493,7 @@ function DayWorkout({
             logs={logged.filter((s) => s.exercise_id === rde.exercise_id)}
             last={(last.data ?? []).filter((s) => s.exercise_id === rde.exercise_id)}
             status={marked.find((s) => s.exercise_id === rde.exercise_id)?.status ?? null}
-            onSave={(n, weight, reps) => saveSet(ensureSession(), rde.exercises, n, { weight, reps })}
+            onSave={(n, weight, reps, isNew) => saveSet(ensureSession(), rde.exercises, n, { weight, reps }, isNew)}
             onClear={(n) => sessionId && saveSet(sessionId, rde.exercises, n, null)}
             onStatus={(status) => saveStatus(ensureSession(), rde.exercises, status)}
             onClearAll={() =>
@@ -479,9 +506,9 @@ function DayWorkout({
       {unfinished ? (
         <p role="alert" className="anim-in mt-6 rounded-md bg-surface-2 px-3.5 py-3 text-sm text-ink-2">
           <span className="font-semibold text-warn">
-            {unfinished === 1 ? "One set is" : `${unfinished} sets are`} missing a weight or reps.
+            {unfinished === 1 ? "One set isn't" : `${unfinished} sets aren't`} saved yet.
           </span>{" "}
-          Fill {unfinished === 1 ? "it" : "them"} in above, or tap Finish again to leave {unfinished === 1 ? "it" : "them"} out.
+          Finish filling {unfinished === 1 ? "it" : "them"} in above, or tap Finish again to leave {unfinished === 1 ? "it" : "them"} out.
         </p>
       ) : null}
       {finish.error ? (
@@ -490,12 +517,12 @@ function DayWorkout({
         </div>
       ) : null}
       <div className="mt-6 flex items-center justify-between gap-3">
-        <p className="num text-sm text-ink-2">
+        <p className="num shrink-0 text-sm text-ink-2">
           {logged.length} {logged.length === 1 ? "set" : "sets"} logged
         </p>
         {past ? null : (
-          <Button variant="primary" disabled={!sessionId || finish.isPending} onClick={tryFinish}>
-            {finish.isPending ? "Saving…" : `Finish ${day.name}`}
+          <Button variant="primary" className="min-w-0" disabled={!sessionId || finish.isPending} onClick={tryFinish}>
+            <span className="truncate">{finish.isPending ? "Saving…" : `Finish ${day.name}`}</span>
           </Button>
         )}
       </div>
@@ -530,7 +557,9 @@ function UnsavedNote() {
           <span className="font-semibold text-warn">
             {waiting} {waiting === 1 ? "change" : "changes"} not saved yet.
           </span>{" "}
-          Kept on this device, and sent as soon as you have signal.
+          {isKept()
+            ? "Kept on this device, and sent as soon as you have signal."
+            : "This device has no room to keep them, so leave jub open until you have signal."}
         </p>
       ) : null}
     </>
@@ -557,7 +586,7 @@ function ExerciseCard({
   logs: SetLog[];
   last: LastSet[];
   status: ExerciseStatus | null;
-  onSave: (n: number, weight: number, reps: number) => void;
+  onSave: (n: number, weight: number, reps: number, isNew: boolean) => void;
   onClear: (n: number) => void;
   onStatus: (s: ExerciseStatus | null) => void;
   /** Takes away every set logged for it in this workout. */
@@ -648,7 +677,7 @@ function ExerciseCard({
                   name={rde.exercises.name}
                   log={logs.find((l) => l.set_number === n)}
                   ghost={lastSorted.find((l) => l.set_number === n) ?? lastSorted[lastSorted.length - 1]}
-                  onSave={(w, r) => onSave(n, w, r)}
+                  onSave={(w, r, isNew) => onSave(n, w, r, isNew)}
                   onClear={() => onClear(n)}
                 />
               );
@@ -699,21 +728,27 @@ function SetRow({
   added: boolean;
   log: SetLog | undefined;
   ghost: LastSet | undefined;
-  onSave: (weight: number, reps: number) => void;
+  /** `isNew` when it was typed into an empty row, which another device may have filled meanwhile. */
+  onSave: (weight: number, reps: number, isNew: boolean) => void;
   onClear: () => void;
 }) {
   // What is being typed, until it is saved. Otherwise the boxes show what is logged, so a set
   // deleted in History or changed elsewhere does not linger here.
-  const [draft, setDraft] = useState<{ weight: string; reps: string } | null>(null);
+  const [draft, setDraft] = useState<{ weight: string; reps: string; blank: boolean; was: string } | null>(null);
   const weight = draft?.weight ?? (log ? num(Number(log.weight), 2) : "");
   const reps = draft?.reps ?? (log ? String(log.reps) : "");
+  // A row being used stays as it was found, whatever arrives from another device under the finger.
+  const [inUse, setInUse] = useState(false);
+  if (inUse && !draft) setDraft({ weight, reps, blank: !log, was: `${weight}|${reps}` });
 
   // One box filled and the other not, once the row has been left. It can't be saved like that.
   const [left, setLeft] = useState(false);
-  const half = !!draft && (draft.weight.trim() === "") !== (draft.reps.trim() === "");
+  // The same goes for a weight that can't be read, such as "22..5".
+  const unread = !!draft && draft.weight.trim() !== "" && !Number.isFinite(typedNumber(draft.weight));
+  const half = unread || (!!draft && (draft.weight.trim() === "") !== (draft.reps.trim() === ""));
   const type = (next: { weight: string; reps: string }) => {
     stopWaiting.current();
-    setDraft(next);
+    setDraft({ blank: !log, was: `${weight}|${reps}`, ...draft, ...next });
     setLeft(false);
   };
   /** Going from one box of the row to the other is not leaving it. */
@@ -738,16 +773,18 @@ function SetRow({
 
   function commit() {
     if (!draft) return;
+    // Left as it was found, so there is nothing to save, even if it has been changed elsewhere since.
+    if (`${draft.weight}|${draft.reps}` === draft.was) return setDraft(null);
     const wt = draft.weight.trim();
     const rt = draft.reps.trim();
     if (wt === "" && rt === "") {
-      if (log) onClear();
+      if (log && !draft.blank) onClear();
       return setDraft(null);
     }
     const wn = typedNumber(wt);
     const rn = Number(rt);
     if (wt === "" || rt === "" || !Number.isFinite(wn) || !Number.isInteger(rn) || wn < 0 || rn < 0) return;
-    if (!log || Number(log.weight) !== wn || log.reps !== rn) onSave(wn, rn);
+    if (draft.blank || !log || Number(log.weight) !== wn || log.reps !== rn) onSave(wn, rn, draft.blank);
     setDraft(null);
   }
 
@@ -762,7 +799,11 @@ function SetRow({
   }
 
   return (
-    <li data-half={half || undefined} className={`grid grid-cols-[1.5rem_1fr_1fr] items-center gap-2 py-1 ${added ? "anim-in" : ""}`}>
+    <li
+      data-half={half || undefined}
+      onFocus={() => setInUse(true)}
+      onBlur={() => setInUse(false)}
+      className={`grid grid-cols-[1.5rem_1fr_1fr] items-center gap-2 py-1 ${added ? "anim-in" : ""}`}>
       <span className="num text-base font-medium text-ink-2">{n}</span>
       <input
         className={cell}
@@ -802,7 +843,7 @@ function SetRow({
       {half && left ? (
         <p role="status" className="anim-in col-span-2 col-start-2 pb-1 text-sm text-warn">
           {log ? "Not changed yet. " : "Not saved yet. "}
-          {weight.trim() === "" ? "Add the weight, or 0 for bodyweight." : "Add the reps."}
+          {unread ? "That weight isn't a number." : weight.trim() === "" ? "Add the weight, or 0 for bodyweight." : "Add the reps."}
           {log ? " Clear both boxes to remove the set." : ""}
         </p>
       ) : null}

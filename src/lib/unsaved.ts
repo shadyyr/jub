@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
+import { ymd } from "./format";
 import { editsSaved, onEditsSaved } from "./split-edits";
 import { supabase } from "./supabase";
 import type { Exercise, ExerciseStatus, RecentSession, SetLog, WorkoutSession } from "./types";
@@ -21,7 +22,16 @@ type Change = {
   /** Why the database refused it. Left alone until the user tries again or drops it. */
   error?: string;
 } & (
-  | { kind: "set"; set_number: number; value: { weight: number; reps: number } | null }
+  | {
+      kind: "set";
+      set_number: number;
+      value: { weight: number; reps: number } | null;
+      /**
+       * For a set typed into an empty row: the id it is saved under. It is a set of its own, and never
+       * written over one that another device has saved under the same number.
+       */
+      row?: string;
+    }
   | { kind: "status"; value: ExerciseStatus | null }
 );
 
@@ -92,6 +102,52 @@ function resultOf({ error, status }: Response): Result {
 
 const timeout = () => AbortSignal.timeout(TIMEOUT_MS);
 
+/**
+ * The same workout may be under way on another device, started before this one could know of it. Then
+ * there is no second one: what was logged here joins it, as its next sets. Says "again" if so.
+ */
+async function joinOpen(s: NewSession): Promise<Result> {
+  if (!s.routine_day_id) return "saved";
+  const res = await supabase
+    .from("workout_sessions")
+    .select("*,set_logs(id,exercise_id,set_number),session_exercise_status(status)")
+    .is("completed_at", null)
+    .eq("routine_day_id", s.routine_day_id)
+    .eq("session_date", s.session_date)
+    .neq("id", s.id)
+    .order("started_at", { ascending: false })
+    .limit(1)
+    .abortSignal(timeout());
+  const result = resultOf(res);
+  const there = res.data?.[0];
+  if (result !== "saved" || !there) return result;
+  // An earlier try may have made this one without hearing so. It is empty, as its sets wait for the answer.
+  const own = resultOf(await supabase.from("workout_sessions").delete().eq("id", s.id).abortSignal(timeout()));
+  if (own !== "saved") return own;
+  // A set keeps its number unless the other device has used it. Then it comes after all the others.
+  const numbers = (u: Unsaved, exercise: string) => {
+    const theirs = there.set_logs.filter((x: SetLog) => x.exercise_id === exercise).map((x: SetLog) => x.set_number) as number[];
+    const ours = u.changes.flatMap((c) => (c.kind === "set" && c.session_id === s.id && c.exercise_id === exercise ? [c.set_number] : []));
+    let next = Math.max(0, ...theirs, ...ours);
+    return new Map(ours.sort((a, b) => a - b).map((n) => [n, theirs.includes(n) ? ++next : n]));
+  };
+  await client?.cancelQueries({ queryKey: ["sessions-recent"] });
+  client?.setQueryData<RecentSession[]>(["sessions-recent"], (old) => old && [there as RecentSession, ...old.filter((r) => r.id !== there.id)]);
+  update((u) => ({
+    ...u,
+    sessions: u.sessions.filter((x) => x.id !== s.id),
+    changes: u.changes.map((c) =>
+      c.session_id !== s.id
+        ? c
+        : { ...c, session_id: there.id, ...(c.kind === "set" ? { set_number: numbers(u, c.exercise_id).get(c.set_number)! } : {}) },
+    )
+      // Taking back a mark made here says nothing about one made there.
+      .filter((c) => !(c.kind === "status" && c.value === null && c.session_id === there.id)),
+  }));
+  void client?.invalidateQueries({ queryKey: ["sessions-recent"] });
+  return "again";
+}
+
 async function sendSession(s: NewSession): Promise<Result> {
   const row: Omit<WorkoutSession, "completed_at"> = {
     id: s.id,
@@ -100,6 +156,8 @@ async function sendSession(s: NewSession): Promise<Result> {
     session_date: s.session_date,
     started_at: s.started_at,
   };
+  const joined = await joinOpen(s);
+  if (joined !== "saved") return joined;
   // Only one workout is ever open; close any that were left unfinished.
   const closed = resultOf(
     await supabase
@@ -124,9 +182,36 @@ async function sendSession(s: NewSession): Promise<Result> {
         ? [{ ...row, completed_at: null, set_logs: [], session_exercise_status: [] }, ...old]
         : old,
     );
-    client.invalidateQueries({ queryKey: ["sessions-recent"] });
+    await refreshed(["sessions-recent"]);
+    if (row.session_date < ymd()) await dropSkipped(row.session_date);
   }
   return result;
+}
+
+/**
+ * Reads something again now that a change to it is saved. A first load still on its way may have been
+ * answered before the change, and would otherwise be taken for the new answer.
+ */
+async function refreshed(queryKey: string[]) {
+  if (client?.getQueryData(queryKey) === undefined) await client?.cancelQueries({ queryKey });
+  void client?.invalidateQueries({ queryKey });
+}
+
+/** A day trained without signal can have been marked as missed on another device meanwhile. It wasn't. */
+async function dropSkipped(date: string) {
+  const noon = `${date}T12:00:00Z`; // What marking a missed day puts for a time, and nothing else does.
+  const { data } = await supabase
+    .from("workout_sessions")
+    .select("id,set_logs(id),session_exercise_status(status)")
+    .eq("session_date", date)
+    .eq("started_at", noon)
+    .eq("completed_at", noon)
+    .abortSignal(timeout());
+  const empty = (data ?? []).filter((s) => !s.set_logs.length && s.session_exercise_status.every((x) => x.status === "skipped"));
+  if (!empty.length) return;
+  await supabase.from("workout_sessions").delete().in("id", empty.map((s) => s.id)).abortSignal(timeout());
+  void client?.invalidateQueries({ queryKey: ["sessions-recent"] });
+  void client?.invalidateQueries({ queryKey: ["history"] });
 }
 
 /**
@@ -152,11 +237,58 @@ async function restoreExercise(c: Change): Promise<Result> {
   return "again";
 }
 
+/** Saves a set typed into an empty row. Its number goes to whoever saved it first, and it takes the next one. */
+async function sendNewSet(c: Change & { kind: "set" }): Promise<Response | "again"> {
+  const { session_id, exercise_id, set_number, value, row } = c;
+  if (!value) return supabase.from("set_logs").delete().eq("id", row!).abortSignal(timeout());
+  const added = await supabase.from("set_logs").insert({ id: row, session_id, exercise_id, set_number, ...value }).abortSignal(timeout());
+  if (added.error?.code !== "23505") return added;
+  const there = await supabase
+    .from("set_logs")
+    .select("id,set_number")
+    .eq("session_id", session_id)
+    .eq("exercise_id", exercise_id)
+    .abortSignal(timeout());
+  if (there.error) return there;
+  // Saved by an earlier try whose answer was lost, and maybe changed here since.
+  if (there.data.some((x) => x.id === row)) return supabase.from("set_logs").update(value).eq("id", row!).abortSignal(timeout());
+  giveNumbers(session_id, there.data.map((x) => ({ ...x, exercise_id })));
+  return "again";
+}
+
+/** Moves unsent new sets off numbers that other sets turn out to have. */
+export function giveNumbers(session_id: string, saved: Pick<SetLog, "id" | "exercise_id" | "set_number">[]) {
+  const clashes = (c: Change) =>
+    c.kind === "set" && !!c.row && !!c.value && c.session_id === session_id &&
+    saved.some((s) => s.exercise_id === c.exercise_id && s.set_number === c.set_number && s.id !== c.row);
+  if (!read().changes.some(clashes)) return;
+  update((u) => {
+    const changes = [...u.changes];
+    changes.forEach((c, i) => {
+      if (clashes(c)) changes[i] = { ...c, set_number: nextNumber(changes, saved, session_id, c.exercise_id) } as Change;
+    });
+    return { ...u, changes };
+  });
+}
+
+/** The number after every set of an exercise, saved or still waiting. */
+const nextNumber = (changes: Change[], saved: Pick<SetLog, "exercise_id" | "set_number">[], session_id: string, exercise_id: string) =>
+  1 +
+  Math.max(
+    0,
+    ...saved.filter((s) => s.exercise_id === exercise_id).map((s) => s.set_number),
+    ...changes.flatMap((c) => (c.kind === "set" && c.session_id === session_id && c.exercise_id === exercise_id ? [c.set_number] : [])),
+  );
+
 async function sendChange(c: Change): Promise<Result> {
   const { session_id, exercise_id } = c;
   const table = supabase.from(c.kind === "set" ? "set_logs" : "session_exercise_status");
   let res: Response;
-  if (c.kind === "set") {
+  if (c.kind === "set" && c.row) {
+    const sent = await sendNewSet(c);
+    if (sent === "again") return sent;
+    res = sent;
+  } else if (c.kind === "set") {
     res = c.value
       ? await table
           .upsert(
@@ -185,7 +317,7 @@ async function sendChange(c: Change): Promise<Result> {
       if (c.kind === "set") client.setQueryData<SetLog[]>(key, (old = []) => applySets(old, [c]));
       else client.setQueryData<StatusRow[]>(key, (old = []) => applyStatuses(old, [c]));
     } else {
-      client.invalidateQueries({ queryKey: key });
+      await refreshed(key);
     }
     client.invalidateQueries({ queryKey: ["history"] });
     client.invalidateQueries({ queryKey: ["last"], refetchType: "none" });
@@ -299,6 +431,9 @@ export function useUnsaved(): Unsaved {
   );
 }
 
+/** False when this device won't store anything, so that what is unsent lasts only as long as the page. */
+export const isKept = () => storage;
+
 /** Starts a workout and returns its id straight away, signal or not. */
 export function startSession(row: Pick<WorkoutSession, "routine_day_id" | "day_name" | "session_date">): string {
   const id = crypto.randomUUID();
@@ -311,9 +446,24 @@ function queue(change: Change) {
   void sendUnsaved();
 }
 
-/** Logs a set, or clears it when `value` is null. */
-export const saveSet = (session_id: string, exercise: Exercise, set_number: number, value: { weight: number; reps: number } | null) =>
-  queue({ kind: "set", session_id, exercise_id: exercise.id, exercise_name: exercise.name, set_number, value, stamp: crypto.randomUUID() });
+/**
+ * Logs a set, or clears it when `value` is null. `isNew` is for one typed into an empty row: if its
+ * number has been taken by then, it becomes the next set.
+ */
+export function saveSet(session_id: string, exercise: Exercise, set_number: number, value: { weight: number; reps: number } | null, isNew = false) {
+  const change = { kind: "set" as const, session_id, exercise_id: exercise.id, exercise_name: exercise.name, set_number, value, stamp: crypto.randomUUID() };
+  const { changes } = read();
+  const queued = changes.find((c) => sameTarget(c, change)) as (Change & { kind: "set" }) | undefined;
+  // A change to a set that is still waiting stays that set. So does one typed in again after clearing it.
+  if (!isNew || (queued && queued.value === null)) return queue({ ...change, row: queued?.row });
+  const saved = client?.getQueryData<SetLog[]>(["sets", session_id]) ?? [];
+  const taken = !!queued || saved.some((s) => s.exercise_id === exercise.id && s.set_number === set_number);
+  queue({
+    ...change,
+    row: crypto.randomUUID(),
+    set_number: taken ? nextNumber(changes, saved, session_id, exercise.id) : set_number,
+  });
+}
 
 export const saveStatus = (session_id: string, exercise: Exercise, value: ExerciseStatus | null) =>
   queue({ kind: "status", session_id, exercise_id: exercise.id, exercise_name: exercise.name, value, stamp: crypto.randomUUID() });
@@ -322,6 +472,15 @@ export const hasUnsaved = (sessionId: string) => {
   const u = read();
   return u.sessions.some((s) => s.id === sessionId) || u.changes.some((c) => c.session_id === sessionId);
 };
+
+/** Takes everything of a deleted account off this device. */
+export function forgetDevice(user: string) {
+  try {
+    for (const k of ["unsaved", "import"]) localStorage.removeItem(`jub-${k}-${user}`);
+  } catch {
+    /* storage blocked: there was nothing in it */
+  }
+}
 
 /** Whether a whole workout is still waiting to be sent, which makes its date look missed. */
 export const workoutsWaiting = () => read().sessions.length > 0;
@@ -366,9 +525,9 @@ export type StatusRow = { exercise_id: string; status: ExerciseStatus };
 export function applySets(saved: SetLog[], changes: Change[]): SetLog[] {
   return changes.reduce((sets, c) => {
     if (c.kind !== "set") return sets;
-    const { session_id, exercise_id, set_number, value, stamp } = c;
+    const { session_id, exercise_id, set_number, value, stamp, row } = c;
     const rest = sets.filter((s) => !(s.exercise_id === exercise_id && s.set_number === set_number));
-    return value ? [...rest, { id: stamp, session_id, exercise_id, set_number, ...value }] : rest;
+    return value ? [...rest, { id: row ?? stamp, session_id, exercise_id, set_number, ...value }] : rest;
   }, saved);
 }
 

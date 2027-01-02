@@ -40,10 +40,11 @@ export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: st
   const wrap = (i: number) => ((i % n) + n) % n;
   const slotOf = (s: WorkoutSession) => days.findIndex((d) => d.id === s.routine_day_id);
   const last = recent.find((s) => slotOf(s) >= 0);
+  // Not always the one with the latest date: flying west can take someone back to the day before.
   const open =
-    last && !last.completed_at && (last.session_date >= today || now - Date.parse(last.started_at) < OPEN_FOR_MS)
-      ? last
-      : null;
+    recent
+      .filter((s) => slotOf(s) >= 0 && !s.completed_at && (s.session_date >= today || now - Date.parse(s.started_at) < OPEN_FOR_MS))
+      .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))[0] ?? null;
   const startsOn = routine.starts_on;
   const setAt = routine.starts_on_set_at;
   // The chosen date holds until a workout is logged after choosing it, on or past that date.
@@ -106,7 +107,7 @@ export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: st
   // With today's workout already done, look ahead to the next one rather than to a rest day.
   const shown = date > today ? slot + untilNext : slot;
   // The tabs stay on the pass today belongs to until today is over, even once its last day is done.
-  const todaySlot = recent[0] && recent[0].session_date >= today && date > today ? slot - 1 : slot;
+  const todaySlot = last && last.session_date >= today && date > today ? slot - 1 : slot;
   const passStart = todaySlot - wrap(todaySlot);
   const dates = new Map(days.map((d, i) => [d.id, addDays(date, passStart + i - slot)]));
   dates.set(next.id, addDays(date, untilNext));
@@ -118,6 +119,20 @@ export function scheduleOf(routine: Routine, recent: WorkoutSession[], today: st
     passFrom: addDays(date, passStart - slot),
     missed,
   };
+}
+
+/**
+ * Every training day missed since missed days were last settled. Each is worked out as things stood
+ * when the next workout was logged, as that moves the split on. Usually there is only today to ask
+ * about, unless settling them failed before.
+ */
+export function missedSince(routine: Routine, recent: WorkoutSession[], today: string, now = Date.now()): Schedule["missed"] {
+  // Before the first time, that is since the split was put in use.
+  const settled = routine.skips_through ?? (routine.schedule_from ? addDays(routine.schedule_from, -1) : null);
+  const trained = settled ? recent.map((s) => s.session_date).filter((d) => d > settled && d < today) : [];
+  const days = [...new Set([...trained, today])].sort();
+  const found = days.flatMap((day) => scheduleOf(routine, recent.filter((s) => s.session_date < day), day, now).missed);
+  return [...new Map(found.map((m) => [m.date, m])).values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
 /** The date the first day of the split falls on, this time round, counting a workout in progress as done. */
@@ -155,5 +170,7 @@ export function recordOf(dayId: string, schedule: Schedule, recent: RecentSessio
   // before the date the pass would have begun. Look back over a full length of the split.
   const fullLength = addDays(today, 1 - schedule.dates.size);
   const from = schedule.passFrom < fullLength ? schedule.passFrom : fullLength;
-  return mine.find((s) => s.session_date >= from) ?? null;
+  const last = mine.find((s) => s.session_date >= from);
+  // Marked as missed on one device and trained on another: it was trained.
+  return mine.find((s) => s.session_date === last?.session_date && wasTrained(s)) ?? last ?? null;
 }

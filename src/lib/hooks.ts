@@ -42,6 +42,8 @@ export function useProfile() {
 export function useEntries(date: string) {
   return useQuery({
     queryKey: ["entries", date],
+    // Food can be logged on another device, so look again on coming back to the app.
+    refetchOnWindowFocus: true,
     queryFn: async () =>
       unwrap(
         await supabase.from("food_entries").select("*").eq("entry_date", date).order("created_at"),
@@ -49,12 +51,16 @@ export function useEntries(date: string) {
   });
 }
 
+/** How many of the latest foods are kept at hand. */
+export const FOODS_AT_HAND = 200;
+
 export function useMyFoods() {
   return useQuery({
     queryKey: ["foods"],
+    refetchOnWindowFocus: true,
     queryFn: async () =>
       unwrap(
-        await supabase.from("foods").select("*").order("last_used_at", { ascending: false }).limit(200),
+        await supabase.from("foods").select("*").order("last_used_at", { ascending: false }).limit(FOODS_AT_HAND),
       ) as Food[],
   });
 }
@@ -96,6 +102,8 @@ export function useRoutines() {
 export function useRecentSessions() {
   return useQuery({
     queryKey: ["sessions-recent"],
+    // A workout started on the phone has to be there when the laptop is picked up again, or it is started twice.
+    refetchOnWindowFocus: "always",
     queryFn: async () =>
       unwrap(
         await supabase
@@ -149,6 +157,7 @@ export function useWorkoutHistory() {
 export function useSavedMeals() {
   return useQuery({
     queryKey: ["meals"],
+    refetchOnWindowFocus: true,
     queryFn: async () => {
       const rows = unwrap(
         await supabase
