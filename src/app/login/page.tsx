@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useAuth } from "@/components/providers";
 import { Button, ErrorNote, Field, inputClass } from "@/components/ui";
-import { isConfigured, linkError, supabase } from "@/lib/supabase";
+import { isConfigured, linkConfirmed, linkError, supabase } from "@/lib/supabase";
 
 type Mode = "in" | "up";
 
@@ -43,6 +43,7 @@ export default function LoginPage() {
 
   // Someone arriving from a link in an email that no longer works. The server can't see that part of the address.
   const fromLink = useSyncExternalStore(never, () => linkError, () => null);
+  const confirmed = useSyncExternalStore(never, () => linkConfirmed, () => false);
   const [unconfirmed, setUnconfirmed] = useState(false);
   const canResend = mode === "in" && (unconfirmed || (!!fromLink && !notice));
 
@@ -192,6 +193,11 @@ export default function LoginPage() {
           {notice ? (
             <p role="status" className="rounded-md bg-surface-2 px-3.5 py-3 text-sm">
               {notice}
+            </p>
+          ) : null}
+          {confirmed && !notice && !error ? (
+            <p role="status" className="rounded-md bg-surface-2 px-3.5 py-3 text-sm">
+              Your email is confirmed. Sign in to get started.
             </p>
           ) : null}
           {fromLink && !notice && !error ? (

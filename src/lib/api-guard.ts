@@ -33,7 +33,8 @@ export async function refuse(request: Request): Promise<Response | null> {
     global: { fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(8_000) }) },
   });
   // Checks the signature, here when the project's keys allow it and by asking Supabase otherwise.
-  const { data, error } = await client.auth.getClaims(token);
+  // A token that isn't one at all makes it throw rather than answer.
+  const { data, error } = await client.auth.getClaims(token).catch((e: Error) => ({ data: null, error: e }));
   const user = data?.claims.role === "authenticated" ? data.claims.sub : null;
   if (!user) {
     if (error && error.name === "AuthRetryableFetchError") {
