@@ -58,6 +58,8 @@ function Setup({ profile }: { profile: Profile }) {
   }));
   // The targets on the last step; filled from the calculation, then editable.
   const [targets, setTargets] = useState<Record<"calories" | "protein" | "carbs" | "fat" | "fiber" | "sugar", string> | null>(null);
+  // The calculation those were filled from. Going back and changing nothing keeps what was typed.
+  const [filledFrom, setFilledFrom] = useState("");
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((old) => ({ ...old, [k]: v }));
 
   const steps = STEPS.filter((s) => s !== "target" || f.goal !== "maintain");
@@ -118,7 +120,9 @@ function Setup({ profile }: { profile: Profile }) {
 
   function next() {
     const to = steps[index + 1];
-    if (to === "result" && result) {
+    const worked = JSON.stringify(result);
+    if (to === "result" && result && worked !== filledFrom) {
+      setFilledFrom(worked);
       setTargets({
         calories: String(result.calories),
         protein: String(result.protein),

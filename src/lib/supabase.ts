@@ -3,6 +3,13 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
+/**
+ * Why an emailed link did not work, which Supabase puts in the address after the "#". Read before
+ * anything else, as the app moves on to another page and the address is gone.
+ */
+export const linkError: string | null =
+  typeof window === "undefined" ? null : new URLSearchParams(window.location.hash.slice(1)).get("error_code");
+
 export const isConfigured = Boolean(url && key);
 
 // The publishable key is safe in the browser: Row Level Security decides what a
