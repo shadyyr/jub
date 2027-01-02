@@ -6,6 +6,9 @@ export function ymd(d: Date = new Date()): string {
   return `${y}-${m}-${day}`;
 }
 
+/** A date that is really on the calendar: "2026-02-30" is not. */
+export const isYmd = (s: string | null): s is string => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s) && ymd(parseYmd(s)) === s;
+
 export function parseYmd(s: string): Date {
   const [y, m, d] = s.split("-").map(Number);
   return new Date(y, m - 1, d);

@@ -8,6 +8,8 @@ import { measureFromLabel } from "./units";
 // Open Food Facts: a free, open product database. No key, no account, no usage cost.
 // Called from our own route handler so we can identify the app as they ask.
 const UA = "jub/0.1 (personal food diary)";
+/** It is run by volunteers and can be slow. Past this, say so rather than keep someone waiting. */
+const TIMEOUT_MS = 8_000;
 const FIELDS =
   "code,product_name,brands,quantity,serving_size,serving_quantity,serving_quantity_unit,product_quantity_unit,nutrition_data_per,nutriments";
 
@@ -137,7 +139,7 @@ export function toDraft(p: OffProduct): FoodDraft | null {
   const kcal = energy(value)!;
   // Drop listings whose numbers are impossible (more than pure fat), usually typed per pack.
   const kcal100 = basis === "serving" ? (hasServing ? (kcal / amount!) * 100 : null) : energy(per100);
-  if (kcal100 != null && !plausiblePer100(kcal100)) return null;
+  if (kcal100 != null && !plausiblePer100(kcal100, hasServing ? amount : null)) return null;
 
   // Search results give brands as tags ("xx:bagels-forever"); make them readable.
   const rawBrand = (Array.isArray(p.brands) ? p.brands[0] : p.brands?.split(",")[0])?.trim();
@@ -180,7 +182,7 @@ export async function lookupBarcode(code: string): Promise<FoodDraft | null> {
   for (const form of one.endsWith(code) ? [one] : [one, code]) {
     const res = await fetch(
       `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(form)}.json?fields=${FIELDS}`,
-      { headers: { "User-Agent": UA }, next: { revalidate: 86400 } },
+      { headers: { "User-Agent": UA }, next: { revalidate: 86400 }, signal: AbortSignal.timeout(TIMEOUT_MS) },
     );
     if (res.status === 404) continue;
     if (!res.ok) throw new Error(`Food database returned ${res.status}`);
@@ -270,7 +272,7 @@ export function rankResults(query: string, products: OffProduct[]): FoodDraft[] 
 export async function searchFoods(q: string): Promise<FoodDraft[]> {
   // Ask for a wide page, then keep and order the relevant ones ourselves.
   const url = `https://search.openfoodfacts.org/search?q=${encodeURIComponent(q)}&page_size=100&fields=${FIELDS},lang,countries_tags,unique_scans_n`;
-  const res = await fetch(url, { headers: { "User-Agent": UA }, next: { revalidate: 3600 } });
+  const res = await fetch(url, { headers: { "User-Agent": UA }, next: { revalidate: 3600 }, signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!res.ok) throw new Error(`Food database returned ${res.status}`);
   const json = (await res.json()) as { hits?: OffProduct[] };
   return rankResults(q, json.hits ?? []);
