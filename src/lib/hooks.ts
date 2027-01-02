@@ -42,6 +42,8 @@ export function useProfile() {
 export function useEntries(date: string) {
   return useQuery({
     queryKey: ["entries", date],
+    // Food can be logged on another device, so look again on coming back to the app.
+    refetchOnWindowFocus: true,
     queryFn: async () =>
       unwrap(
         await supabase.from("food_entries").select("*").eq("entry_date", date).order("created_at"),
@@ -49,12 +51,16 @@ export function useEntries(date: string) {
   });
 }
 
+/** How many of the latest foods are kept at hand. */
+export const FOODS_AT_HAND = 200;
+
 export function useMyFoods() {
   return useQuery({
     queryKey: ["foods"],
+    refetchOnWindowFocus: true,
     queryFn: async () =>
       unwrap(
-        await supabase.from("foods").select("*").order("last_used_at", { ascending: false }).limit(200),
+        await supabase.from("foods").select("*").order("last_used_at", { ascending: false }).limit(FOODS_AT_HAND),
       ) as Food[],
   });
 }
@@ -66,7 +72,7 @@ export function useExercises() {
   });
 }
 
-const ROUTINE_SELECT = "id,name,is_active,schedule_from,starts_on,starts_on_set_at,routine_days(*,routine_day_exercises(*,exercises(id,name)))";
+const ROUTINE_SELECT = "id,name,is_active,schedule_from,skips_through,starts_on,starts_on_set_at,routine_days(*,routine_day_exercises(*,exercises(id,name)))";
 
 function sortRoutine(r: Routine): Routine {
   r.routine_days.sort((a, b) => a.position - b.position);
@@ -96,6 +102,8 @@ export function useRoutines() {
 export function useRecentSessions() {
   return useQuery({
     queryKey: ["sessions-recent"],
+    // A workout started on the phone has to be there when the laptop is picked up again, or it is started twice.
+    refetchOnWindowFocus: "always",
     queryFn: async () =>
       unwrap(
         await supabase
@@ -121,13 +129,17 @@ export const fetchWorkout = async (id: string) =>
 export const isSkippedDay = (s: HistorySession) =>
   s.set_logs.length === 0 && s.session_exercise_status.length > 0 && s.session_exercise_status.every((x) => x.status === "skipped");
 
-/** Logged workouts, newest first, and the date of the first one ever, which week 1 starts on. */
+/** A workout that was started and then had everything in it cleared. */
+export const isEmptyDay = (s: HistorySession) => s.set_logs.length === 0 && s.session_exercise_status.length === 0;
+
+/** Logged workouts, newest first, and the date of the first one with a set in it, which week 1 starts on. */
 export function useWorkoutHistory() {
   return useQuery({
     queryKey: ["history", "weeks"],
     queryFn: async () => {
+      // Days marked as skipped before anyone trained don't start the count.
       const first = unwrap(
-        await supabase.from("workout_sessions").select("session_date").order("session_date").limit(1),
+        await supabase.from("workout_sessions").select("session_date,set_logs!inner(id)").order("session_date").limit(1),
       ) as { session_date: string }[];
       const sessions = unwrap(
         await supabase
@@ -137,7 +149,7 @@ export function useWorkoutHistory() {
           .order("started_at", { ascending: false })
           .limit(HISTORY_LIMIT),
       ) as unknown as HistorySession[];
-      return { start: first[0]?.session_date ?? null, sessions };
+      return { start: first[0]?.session_date ?? sessions.at(-1)?.session_date ?? null, sessions };
     },
   });
 }
@@ -145,6 +157,7 @@ export function useWorkoutHistory() {
 export function useSavedMeals() {
   return useQuery({
     queryKey: ["meals"],
+    refetchOnWindowFocus: true,
     queryFn: async () => {
       const rows = unwrap(
         await supabase

@@ -135,7 +135,7 @@ export function Segmented<T extends string>({
   }, [value, options.length]);
 
   return (
-    <div ref={group} role="radiogroup" aria-label={label} className="relative inline-flex max-w-full rounded-full bg-surface-2 p-1">
+    <div ref={group} role="radiogroup" aria-label={label} className="relative inline-flex max-w-full overflow-x-auto rounded-full bg-surface-2 p-1 [scrollbar-width:none]">
       <span
         ref={pill}
         aria-hidden

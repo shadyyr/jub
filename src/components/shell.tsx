@@ -7,8 +7,9 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { useProfile } from "@/lib/hooks";
 import { isConfigured } from "@/lib/supabase";
+import { Notices } from "./notices";
 import { useAuth } from "./providers";
-import { SkeletonRows } from "./ui";
+import { Button, SkeletonRows } from "./ui";
 
 const NAV = [
   { href: "/food", label: "Food", icon: Utensils },
@@ -18,15 +19,15 @@ const NAV = [
 ];
 
 export function Shell({ children }: { children: React.ReactNode }) {
-  const { user, loading } = useAuth();
+  const { user, loading, unreachable, retry } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
 
   useEffect(() => {
-    if (isConfigured && !loading && !user) router.replace("/login");
+    if (isConfigured && !loading && !user && !unreachable) router.replace("/login");
     // Ready in advance, so signing out without signal still has somewhere to go.
     if (user) router.prefetch("/login");
-  }, [loading, user, router]);
+  }, [loading, user, unreachable, router]);
 
   // New accounts go through setup once, before anything else.
   const profile = useProfile();
@@ -37,6 +38,18 @@ export function Shell({ children }: { children: React.ReactNode }) {
   }, [needsSetup, setup, router]);
 
   if (!isConfigured) return <SetupNotice />;
+
+  if (unreachable && !loading) {
+    return (
+      <main className="mx-auto max-w-md px-4 py-16">
+        <h1 className="text-2xl font-bold">Can&apos;t reach jub</h1>
+        <p className="mt-2 text-ink-2">You&apos;re still signed in, and nothing is lost. Check your signal, or try again in a moment.</p>
+        <Button variant="primary" className="mt-5" onClick={retry}>
+          Try again
+        </Button>
+      </main>
+    );
+  }
 
   if (setup) {
     return (
@@ -56,6 +69,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-5xl">
+      <Notices />
       <nav aria-label="Main" className="sticky top-0 hidden h-dvh w-52 shrink-0 flex-col border-r border-line px-3 py-6 md:flex">
         <Link href="/food" className="mb-6 flex items-center gap-2.5 px-4 text-2xl font-extrabold tracking-tight">
           <Image src="/logo.png" alt="" width={30} height={30} priority />

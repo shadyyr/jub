@@ -127,6 +127,8 @@ body {
   font-size: 0.9375rem;
   line-height: 1.45;
   -webkit-tap-highlight-color: transparent;
+  /* On its side, a phone with a notch covers one edge of the page. */
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
 }
 
 h1,

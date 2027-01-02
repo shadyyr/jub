@@ -2,7 +2,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { NewFoodForm, ScanTab, SearchTab } from "@/components/food-pickers";
 import { MoreNutrients, NutrientAmount } from "@/components/nutrients";
 import { Button, ErrorNote, Field, NotLoaded, Panel, Segmented, inputClass } from "@/components/ui";
@@ -10,12 +10,14 @@ import { num, numberChars, typedNumber } from "@/lib/format";
 import { useSavedMeals } from "@/lib/hooks";
 import { scaleNutrients, sumNutrients } from "@/lib/nutrients";
 import { supabase, unwrap } from "@/lib/supabase";
-import type { FoodDraft, Macros, MealItem, SavedMeal } from "@/lib/types";
+import { savedPart, type FoodDraft, type Macros, type MealItem, type SavedMeal } from "@/lib/types";
 import {
   amountServings,
   amountShown,
   defaultUnit,
+  exact,
   measureOf,
+  roundAmount,
   switchUnit,
   typeAmount,
   unitLabel,
@@ -51,16 +53,17 @@ export function mealAsFood(meal: SavedMeal): FoodDraft {
     barcode: null,
     name: meal.name,
     brand: "Meal",
-    serving_label: amount ? `1 serving (${Math.round(amount)} ${unit})` : "1 serving",
-    serving_amount: amount ? Math.round(amount * 10) / 10 : null,
+    serving_label: amount ? `1 serving (${roundAmount(amount)} ${unit})` : "1 serving",
+    serving_amount: amount ? exact(amount) : null,
     serving_unit: unit ?? "g",
-    kcal: Math.round(t.kcal / n),
-    protein: Math.round((t.protein / n) * 10) / 10,
-    carbs: Math.round((t.carbs / n) * 10) / 10,
-    fat: Math.round((t.fat / n) * 10) / 10,
+    // Not rounded: a batch split into 1,400 one-gram servings would lose a third of its calories.
+    kcal: exact(t.kcal / n),
+    protein: exact(t.protein / n),
+    carbs: exact(t.carbs / n),
+    fat: exact(t.fat / n),
     source: "custom",
     // What the ingredients list, added up. `mealMissing` says where that may fall short.
-    nutrients: scaleNutrients(sumNutrients(meal.meal_items).total, 1 / n),
+    nutrients: Object.fromEntries(Object.entries(sumNutrients(meal.meal_items).total).map(([k, v]) => [k, exact(v / n)])),
   };
 }
 
@@ -130,7 +133,7 @@ export function MealsTab({
                       {meal.meal_items.length ? <MealNutrients meal={meal} one={one} /> : null}
                     </span>
                     <span className="num text-right">
-                      <span className="block font-semibold">{one.kcal}</span>
+                      <span className="block font-semibold">{Math.round(one.kcal)}</span>
                       <span className="block text-xs text-ink-2">kcal a serving</span>
                     </span>
                   </button>
@@ -216,39 +219,82 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
     setAdding(false);
     setBarcode(null);
   };
+  /** A food made from a label keeps its barcode, so scanning it again finds it. */
+  const keep = useMutation({
+    mutationFn: async ({ food, id }: { food: FoodDraft; id: string }) =>
+      unwrap(await supabase.from("foods").upsert({ ...savedPart(food), id }, { onConflict: "id" }).select("id")),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["foods"] }),
+  });
+  const create = (f: FoodDraft, foodId: string) => {
+    if (f.barcode) keep.mutate({ food: f, id: foodId });
+    add(f);
+  };
   const edit = (id: string, patch: Partial<Row>) => setRows((old) => old.map((r) => (r.id === id ? { ...r, ...patch } : r)));
 
+  // Everything a save here has tried to write, by ingredient id or field, as one that failed may have got that far.
+  const sent = useRef(new Set<string>());
   const save = useMutation({
+    meta: { failed: `Your meal ${name.trim()} wasn't saved.` },
     mutationFn: async () => {
-      unwrap(await supabase.from("meals").upsert({ id, name: name.trim(), servings_made: makesN }, { onConflict: "id" }).select("id"));
+      // The meal may have been changed on another device since it was opened here, so only what was
+      // changed on this screen is written, and the rest is left as it is now.
+      const now = meal
+        ? (unwrap(await supabase.from("meals").select("id,meal_items(id,position)").eq("id", id).retry(false).maybeSingle()) as {
+            meal_items: { id: string; position: number }[];
+          } | null)
+        : null;
+      if (makesText != null) sent.current.add("makes");
+      if (name.trim() !== meal?.name) sent.current.add("name");
+      const makesChanged = sent.current.has("makes");
+      const renamed = sent.current.has("name");
+      if (!now) {
+        unwrap(await supabase.from("meals").upsert({ id, name: name.trim(), servings_made: makesN }, { onConflict: "id" }).select("id"));
+      } else if (makesChanged || renamed) {
+        unwrap(
+          await supabase
+            .from("meals")
+            .update({ ...(renamed ? { name: name.trim() } : {}), ...(makesChanged ? { servings_made: makesN } : {}) })
+            .eq("id", id)
+            .select("id"),
+        );
+      }
+      const before = new Map((meal?.meal_items ?? []).map((i) => [i.id, rowServings(toRow(i))]));
+      const last = Math.max(-1, ...(now?.meal_items ?? []).map((i) => i.position));
+      const written = rows
+        .map((r, i) => ({ r, position: now ? (now.meal_items.find((x) => x.id === r.id)?.position ?? last + 1 + i) : i }))
+        // One sent before is sent again, even if put back since: the try that seemed to fail may have got through.
+        .filter(({ r }) => !now || sent.current.has(r.id) || before.get(r.id) !== rowServings(r));
       // Ingredients are changed in place, in one go, and only then are removed ones deleted. If the
       // connection drops at any point, the meal still has its ingredients and saving again finishes it.
-      unwrap(
-        await supabase
-          .from("meal_items")
-          .upsert(
-            rows.map((r, position) => ({
-              id: r.id,
-              meal_id: id,
-              position,
-              name: r.name,
-              brand: r.brand,
-              serving_label: r.serving_label,
-              serving_amount: r.serving_amount,
-              serving_unit: r.serving_unit,
-              servings: rowServings(r),
-              kcal: r.kcal,
-              protein: r.protein,
-              carbs: r.carbs,
-              fat: r.fat,
-              nutrients: r.nutrients ?? {},
-            })),
-            { onConflict: "id" },
-          )
-          .select("id"),
-      );
-      const kept = rows.map((r) => r.id).join(",");
-      unwrap(await supabase.from("meal_items").delete().eq("meal_id", id).not("id", "in", `(${kept})`).select("id"));
+      if (written.length) {
+        written.forEach(({ r }) => sent.current.add(r.id));
+        unwrap(
+          await supabase
+            .from("meal_items")
+            .upsert(
+              written.map(({ r, position }) => ({
+                id: r.id,
+                meal_id: id,
+                position,
+                name: r.name,
+                brand: r.brand,
+                serving_label: r.serving_label,
+                serving_amount: r.serving_amount,
+                serving_unit: r.serving_unit,
+                servings: rowServings(r),
+                kcal: r.kcal,
+                protein: r.protein,
+                carbs: r.carbs,
+                fat: r.fat,
+                nutrients: r.nutrients ?? {},
+              })),
+              { onConflict: "id" },
+            )
+            .select("id"),
+        );
+      }
+      const gone = [...before.keys(), ...sent.current].filter((x) => x !== "makes" && x !== "name").filter((x) => !rows.some((r) => r.id === x));
+      if (gone.length) unwrap(await supabase.from("meal_items").delete().in("id", gone).select("id"));
     },
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["meals"] });
@@ -315,7 +361,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
               }}
             />
           ) : null}
-          {picker === "new" ? <NewFoodForm barcode={barcode} onDropBarcode={() => setBarcode(null)} onCreate={add} /> : null}
+          {picker === "new" ? <NewFoodForm barcode={barcode} onDropBarcode={() => setBarcode(null)} onCreate={create} /> : null}
         </div>
       </div>
     );
@@ -331,7 +377,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
     >
       <div className="grid grid-cols-[1fr_7rem] gap-3">
         <Field label="Meal name">
-          <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Chicken and rice" />
+          <input className={inputClass} maxLength={200} value={name} onChange={(e) => setName(e.target.value)} placeholder="Chicken and rice" />
         </Field>
         <Field label="Servings it makes">
           <input
@@ -343,6 +389,10 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
           />
         </Field>
       </div>
+
+      {keep.error ? (
+        <ErrorNote error={new Error("The barcode couldn't be saved with that food, so scanning it won't find it yet.")} retry={() => keep.variables && keep.mutate(keep.variables)} />
+      ) : null}
 
       <section aria-labelledby="ingredients">
         <h2 id="ingredients" className="mb-2 text-lg font-bold">

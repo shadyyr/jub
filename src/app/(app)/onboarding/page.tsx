@@ -58,6 +58,8 @@ function Setup({ profile }: { profile: Profile }) {
   }));
   // The targets on the last step; filled from the calculation, then editable.
   const [targets, setTargets] = useState<Record<"calories" | "protein" | "carbs" | "fat" | "fiber" | "sugar", string> | null>(null);
+  // The calculation those were filled from. Going back and changing nothing keeps what was typed.
+  const [filledFrom, setFilledFrom] = useState("");
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((old) => ({ ...old, [k]: v }));
 
   const steps = STEPS.filter((s) => s !== "target" || f.goal !== "maintain");
@@ -118,7 +120,9 @@ function Setup({ profile }: { profile: Profile }) {
 
   function next() {
     const to = steps[index + 1];
-    if (to === "result" && result) {
+    const worked = JSON.stringify(result);
+    if (to === "result" && result && worked !== filledFrom) {
+      setFilledFrom(worked);
       setTargets({
         calories: String(result.calories),
         protein: String(result.protein),
@@ -149,7 +153,7 @@ function Setup({ profile }: { profile: Profile }) {
     );
 
   const save = useMutation({
-    networkMode: "always",
+    meta: { failed: "Your setup wasn't saved." },
     mutationFn: async (skip: boolean) =>
       unwrap(
         await supabase
@@ -183,9 +187,10 @@ function Setup({ profile }: { profile: Profile }) {
       // A refresh that started before this save would put the old answers back.
       await qc.cancelQueries({ queryKey: ["profile", profile.id] });
       qc.setQueryData(["profile", profile.id], row);
-      router.replace(returning ? "/settings" : "/food");
     },
   });
+  // Tied to this screen, so someone who has gone elsewhere since isn't pulled back.
+  const submit = (skip: boolean) => save.mutate(skip, { onSuccess: () => router.replace(returning ? "/settings" : "/food") });
 
   return (
     <>
@@ -213,7 +218,7 @@ function Setup({ profile }: { profile: Profile }) {
           type="button"
           className="h-9 px-1 text-sm font-semibold text-ink-2 hover:text-ink"
           disabled={save.isPending}
-          onClick={() => (returning ? router.replace("/settings") : save.mutate(true))}
+          onClick={() => (returning ? router.replace("/settings") : submit(true))}
         >
           {returning ? "Cancel" : "Skip"}
         </button>
@@ -225,7 +230,7 @@ function Setup({ profile }: { profile: Profile }) {
         onSubmit={(e) => {
           e.preventDefault();
           if (step === "result") {
-            if (targetsValid) save.mutate(false);
+            if (targetsValid) submit(false);
           } else if (ready[step]) {
             next();
           }

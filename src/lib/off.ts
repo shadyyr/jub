@@ -1,13 +1,15 @@
 import { canonicalBarcode } from "./barcode";
 import type { FoodDraft } from "./types";
 import { canBeZero, kcalFromMacros, plausiblePer100 } from "./food-checks";
-import { hasWord, words } from "./food-words";
+import { words, wordsFound } from "./food-words";
 import { NUTRIENTS, roundNutrient, type Nutrients } from "./nutrients";
 import { measureFromLabel } from "./units";
 
 // Open Food Facts: a free, open product database. No key, no account, no usage cost.
 // Called from our own route handler so we can identify the app as they ask.
 const UA = "jub/0.1 (personal food diary)";
+/** It is run by volunteers and can be slow. Past this, say so rather than keep someone waiting. */
+const TIMEOUT_MS = 8_000;
 const FIELDS =
   "code,product_name,brands,quantity,serving_size,serving_quantity,serving_quantity_unit,product_quantity_unit,nutrition_data_per,nutriments";
 
@@ -43,8 +45,16 @@ type Figures = (key: string) => number | null;
 /** Calories, from kilojoules when that is all the label gives. "energy" on its own is always in kJ. */
 function energy(at: Figures): number | null {
   const kj = at("energy-kj") ?? at("energy");
-  return at("energy-kcal") ?? (kj == null ? null : kj / 4.184);
+  const kcal = at("energy-kcal");
+  // No calories beside plenty of kilojoules is a box left at 0.
+  return kcal != null && !(kcal === 0 && kj != null && kj > 40) ? kcal : kj == null ? null : kj / 4.184;
 }
+
+/** Text from a listing. Anyone can edit one, so it may be no text at all, or a page of it. */
+const text = (v: unknown): string | undefined => (typeof v === "string" ? v.trim().slice(0, 200) || undefined : undefined);
+
+/** A jar of these is used by the pinch, however small the jar. */
+const BY_THE_PINCH = /\b(paprika|cinnamon|cumin|turmeric|oregano|basil|thyme|rosemary|parsley|nutmeg|cloves?|cayenne|chill?i powder|curry powder|garlic powder|onion powder|ginger|pepper|salt|spices?|seasoning|herbs?|yeast|baking (?:soda|powder)|instant coffee|bouillon|stock cubes?)(?:,?\s+(?:powder|ground|dried|smoked|whole|leaves|flakes))*$/i;
 
 /**
  * With no serving listed, the pack can tell us one, when it is plainly a single portion: one of a
@@ -77,15 +87,33 @@ function portionOfPack(quantity: string | undefined, per100: Figures): { label: 
   return { label: one ?? `whole pack (${q})`, amount: size.amount };
 }
 
-export function toDraft(p: OffProduct): FoodDraft | null {
-  const name = p.product_name?.trim();
-  const nut = p.nutriments ?? {};
+export function toDraft(listing: OffProduct): FoodDraft | null {
+  const name = text(listing?.product_name);
   if (!name) return null;
+  const p = {
+    ...listing,
+    serving_size: text(listing.serving_size),
+    quantity: text(listing.quantity),
+    serving_quantity_unit: text(listing.serving_quantity_unit),
+    product_quantity_unit: text(listing.product_quantity_unit),
+  };
+  const nut = p.nutriments ?? {};
 
   let per100: Figures = (key) => n(nut[`${key}_100g`]);
   let perServing: Figures = (key) => n(nut[`${key}_serving`]);
   const inServing = measureFromLabel(p.serving_size ?? "");
-  const listed = n(p.serving_quantity);
+  // "1 bar (40 g)" says how much it is. The amount kept beside it can be missing, or be 400, or the 2 of "2 cookies".
+  let printed = /\d\s*(?:g|gr|grams?|ml|cl|dl|kg)\b/i.test(p.serving_size ?? "") ? inServing : null;
+  // "3 cookies (12 g each)", "2 x 25 g"
+  const count = Number(p.serving_size?.match(/^(\d{1,2})\s*[x×]\s*\d|^(\d{1,2})\b.*\beach\b/i)?.slice(1).find(Boolean) ?? 1);
+  if (printed && count > 1) printed = { ...printed, amount: printed.amount * count };
+  let listed = n(p.serving_quantity) || null;
+  const sameUnit = !printed || (kind(p.serving_quantity_unit) ?? printed.unit) === printed.unit;
+  if (printed && (!listed || (sameUnit && Math.max(listed / printed.amount, printed.amount / listed) > 1.5))) {
+    // Unless typed per serving, the figures for a serving were worked out from that amount.
+    if (listed && p.nutrition_data_per !== "serving" && energy(per100) != null) perServing = () => null;
+    listed = printed.amount;
+  }
   const exact = !!inServing && listed != null && Math.abs(inServing.amount - listed) <= listed * 0.02;
   const ofServing = (exact ? inServing.unit : null) ?? kind(p.serving_quantity_unit) ?? inServing?.unit ?? null;
   const ofPack = measureFromLabel(p.quantity ?? "")?.unit ?? kind(p.product_quantity_unit);
@@ -102,9 +130,13 @@ export function toDraft(p: OffProduct): FoodDraft | null {
     if (energy(madeServing) != null || (energy(made100) != null && amount)) {
       per100 = made100;
       perServing = madeServing;
-    } else if (p.nutrition_data_per !== "serving" && amount && ((energy(per100) ?? 0) * amount) / 100 > 400) {
-      // Too much for one serving, so these are the powder's own figures: go by weight. Kefir, or two
-      // tablespoons of dressing, come nowhere near it and keep their serving.
+    } else if (
+      p.nutrition_data_per !== "serving" &&
+      amount &&
+      (((energy(per100) ?? 0) * amount) / 100 > 400 || (ofPack === "g" && amount >= 50 && (energy(per100) ?? 0) >= 300))
+    ) {
+      // Too much for one serving, or as rich as dry formula and had by the cup, so these are the powder's
+      // own figures: go by weight. Kefir, ice cream, or two tablespoons of dressing keep their serving.
       powder = true;
       label = undefined;
       amount = null;
@@ -112,7 +144,7 @@ export function toDraft(p: OffProduct): FoodDraft | null {
   }
 
   // Figures typed per serving stay with the serving they were typed for, never with one we worked out.
-  const pack = label || powder ? null : portionOfPack(p.quantity, per100);
+  const pack = label || powder || (ofPack === "g" && BY_THE_PINCH.test(name)) ? null : portionOfPack(p.quantity, per100);
   if (pack) ({ label, amount } = pack);
   const hasServing = !!label && amount != null && amount > 0;
 
@@ -137,10 +169,10 @@ export function toDraft(p: OffProduct): FoodDraft | null {
   const kcal = energy(value)!;
   // Drop listings whose numbers are impossible (more than pure fat), usually typed per pack.
   const kcal100 = basis === "serving" ? (hasServing ? (kcal / amount!) * 100 : null) : energy(per100);
-  if (kcal100 != null && !plausiblePer100(kcal100)) return null;
+  if (kcal100 != null && !plausiblePer100(kcal100, hasServing ? amount : null)) return null;
 
   // Search results give brands as tags ("xx:bagels-forever"); make them readable.
-  const rawBrand = (Array.isArray(p.brands) ? p.brands[0] : p.brands?.split(",")[0])?.trim();
+  const rawBrand = text(Array.isArray(p.brands) ? p.brands[0] : typeof p.brands === "string" ? p.brands.split(",")[0] : null);
   const tagged = rawBrand?.match(/^[a-z]{2}:(.+)$/);
   const brand = tagged
     ? tagged[1].includes("-") || tagged[1] === tagged[1].toLowerCase()
@@ -158,8 +190,14 @@ export function toDraft(p: OffProduct): FoodDraft | null {
     if (v != null && v >= 0) nutrients[d.key] = roundNutrient(d.key, d.unit === "mg" ? v * 1000 : v);
   }
 
+  const unlisted = (["protein", "carbs", "fat"] as const).filter(
+    (k) => value({ protein: "proteins", carbs: "carbohydrates", fat: "fat" }[k]) == null,
+  );
+
   return {
-    barcode: p.code ? canonicalBarcode(p.code) : null,
+    ...(unlisted.length ? { unlisted } : {}),
+    ...((n(nut.alcohol_100g) ?? n(nut.alcohol) ?? 0) > 0.5 ? { alcohol: true } : {}),
+    barcode: p.code ? canonicalBarcode(String(p.code)) : null,
     name,
     brand: brand || null,
     serving_label: basis === "100g" ? `100 ${unit}` : label!,
@@ -174,18 +212,36 @@ export function toDraft(p: OffProduct): FoodDraft | null {
   };
 }
 
+/**
+ * Asks Open Food Facts, remembering the answer for a while. An answer that makes no sense, such as an
+ * error page sent as if all were well, would be remembered too, so then it is asked afresh.
+ */
+async function ask<T>(url: string, seconds: number, makesSense: (json: T) => boolean): Promise<T | null> {
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const headers = { "User-Agent": UA };
+  for (const how of [{ next: { revalidate: seconds } }, { cache: "no-store" as const }]) {
+    const res = await fetch(url, { headers, signal, ...how });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Food database returned ${res.status}`);
+    const body = await res.text();
+    try {
+      const json = JSON.parse(body) as T;
+      if (json && typeof json === "object" && makesSense(json)) return json;
+    } catch {}
+  }
+  throw new Error("Food database sent an answer that can't be read");
+}
+
 export async function lookupBarcode(code: string): Promise<FoodDraft | null> {
   const one = canonicalBarcode(code);
   // A short code is listed under its full form or, now and then, as it is printed.
   for (const form of one.endsWith(code) ? [one] : [one, code]) {
-    const res = await fetch(
+    const json = await ask<{ status?: number; product?: OffProduct }>(
       `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(form)}.json?fields=${FIELDS}`,
-      { headers: { "User-Agent": UA }, next: { revalidate: 86400 } },
+      86400,
+      (x) => x.product != null || x.status != null,
     );
-    if (res.status === 404) continue;
-    if (!res.ok) throw new Error(`Food database returned ${res.status}`);
-    const json = (await res.json()) as { status?: number; product?: OffProduct };
-    const food = json.product ? toDraft({ ...json.product, code: one }) : null;
+    const food = json?.product ? toDraft({ ...json.product, code: one }) : null;
     if (food) return food;
   }
   return null;
@@ -206,23 +262,29 @@ export function rankResults(query: string, products: OffProduct[]): FoodDraft[] 
   const ranked: Ranked[] = [];
 
   products.forEach((p, index) => {
-    const draft = toDraft(p);
+    let draft: FoodDraft | null = null;
+    try {
+      draft = toDraft(p);
+    } catch {
+      // One broken listing is no reason to lose the rest.
+    }
     if (!draft) return;
     const key = `${draft.name.toLowerCase()}|${(draft.brand ?? "").toLowerCase()}|${draft.kcal}`;
     if (seen.has(key)) return;
     seen.add(key);
 
     const name = words(draft.name);
-    const brand = words(Array.isArray(p.brands) ? p.brands.join(" ") : (p.brands ?? ""));
-    const inName = q.filter((w) => hasWord(name, w));
-    const inEither = q.filter((w) => hasWord(name, w) || hasWord(brand, w));
+    const brand = words((Array.isArray(p.brands) ? p.brands.join(" ") : String(p.brands ?? "")).slice(0, 200));
+    const inName = wordsFound(name, q);
+    const either = new Set([...inName, ...wordsFound(brand, q)]);
+    const inEither = q.filter((w) => either.has(w));
     const coverage = inEither.length / q.length;
     if (coverage === 0) return;
 
     let score = 0;
     const nameText = ` ${name.join(" ")} `;
     const phrase = ` ${q.join(" ")} `;
-    if (name.length === q.length && inName.length === q.length) score += 100; // "Chicken breast"
+    if (name.join("") === q.join("") || (name.length === q.length && inName.length === q.length)) score += 100; // "Chicken breast"
     if (nameText.includes(phrase)) score += 30;
     if (nameText.startsWith(phrase)) score += 10;
     score += inName.length * 8; // words in the product name count more than in the brand
@@ -270,8 +332,10 @@ export function rankResults(query: string, products: OffProduct[]): FoodDraft[] 
 export async function searchFoods(q: string): Promise<FoodDraft[]> {
   // Ask for a wide page, then keep and order the relevant ones ourselves.
   const url = `https://search.openfoodfacts.org/search?q=${encodeURIComponent(q)}&page_size=100&fields=${FIELDS},lang,countries_tags,unique_scans_n`;
-  const res = await fetch(url, { headers: { "User-Agent": UA }, next: { revalidate: 3600 } });
-  if (!res.ok) throw new Error(`Food database returned ${res.status}`);
-  const json = (await res.json()) as { hits?: OffProduct[] };
-  return rankResults(q, json.hits ?? []);
+  const json = await ask<{ hits?: OffProduct[]; timed_out?: boolean }>(
+    url,
+    3600,
+    (x) => Array.isArray(x.hits) && !(x.timed_out && !x.hits.length),
+  );
+  return rankResults(q, json?.hits ?? []);
 }

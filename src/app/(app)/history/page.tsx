@@ -3,17 +3,18 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChevronRight, Trash2, X } from "lucide-react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { HistorySheet } from "@/components/history-sheet";
 import { Button, ErrorNote, LinkButton, NotLoaded, PageHeader, Panel, Segmented, SkeletonRows, inputClass } from "@/components/ui";
 import { UndoToast, type Toast } from "@/components/undo-toast";
 import { WeightChart, type ChartPoint } from "@/components/weight-chart";
 import { addDays, dateRange, dayLabel, num, shortDate, weekNumber, ymd } from "@/lib/format";
-import { HISTORY_LIMIT, fetchWorkout, isSkippedDay, useExercises, useProfile, useWorkoutHistory } from "@/lib/hooks";
+import { HISTORY_LIMIT, fetchWorkout, isEmptyDay, isSkippedDay, useExercises, useProfile, useRecentSessions, useRoutines, useToday, useWorkoutHistory } from "@/lib/hooks";
+import { settleMissed } from "@/lib/missed";
 import { sumNutrients, type Nutrients } from "@/lib/nutrients";
 import { supabase, unwrap } from "@/lib/supabase";
-import { forgetUnsaved, sendUnsaved } from "@/lib/unsaved";
+import { forgetUnsaved, sendUnsaved, workoutsWaiting } from "@/lib/unsaved";
 import type { HistorySession, RecentSession } from "@/lib/types";
 
 export default function HistoryPage() {
@@ -24,9 +25,14 @@ export default function HistoryPage() {
   );
 }
 
+type View = "weeks" | "exercises" | "food";
+
 function History() {
-  const id = useSearchParams().get("exercise");
-  return id ? <ExerciseHistory id={id} /> : <Overview />;
+  const params = useSearchParams();
+  const id = params.get("exercise");
+  // Kept in the address, so going back from an exercise returns to where it was opened.
+  const view: View = params.get("view") === "exercises" ? "exercises" : params.get("view") === "food" ? "food" : "weeks";
+  return id ? <ExerciseHistory id={id} from={params.get("from") === "weeks" ? "weeks" : "exercises"} /> : <Overview view={view} />;
 }
 
 type Layout = "list" | "sheet";
@@ -40,8 +46,9 @@ function readLayout(): Layout {
   }
 }
 
-function Overview() {
-  const [view, setView] = useState<"weeks" | "exercises" | "food">("weeks");
+function Overview({ view }: { view: View }) {
+  const router = useRouter();
+  const setView = (v: View) => router.replace(v === "weeks" ? "/history" : `/history?view=${v}`, { scroll: false });
   // Remembered on this device, so History opens the way it was left.
   const [layout, setLayout] = useState<Layout>(readLayout);
   const chooseLayout = (l: Layout) => {
@@ -127,7 +134,14 @@ function Weeks() {
       qc.invalidateQueries({ queryKey: ["sessions-recent"] }),
     ]);
   };
+  const routines = useRoutines().data;
+  const recent = useRecentSessions().data;
+  const today = useToday();
   const deleteDay = async (id: string) => {
+    // Missed days are worked out first, while this workout still counts. After it is gone its own
+    // date would look like one of them.
+    const routine = routines?.find((r) => r.is_active);
+    if (routine?.routine_days.length && recent && !workoutsWaiting()) await settleMissed(routine, recent, today).catch(() => false);
     await must(supabase.from("workout_sessions").delete().eq("id", id));
     forgetUnsaved(id);
     qc.setQueryData<RecentSession[]>(["sessions-recent"], (old) => old?.filter((s) => s.id !== id));
@@ -159,7 +173,7 @@ function Weeks() {
   // Not repeated automatically: a second go would note what is left, not what was there, for the undo.
   const removeExercise = useMutation({
     retry: 0,
-    networkMode: "always",
+    meta: { failed: "That wasn't deleted from your history." },
     mutationFn: async ({ id, exerciseId, name }: { id: string; exerciseId: string; name: string }) => {
       const session = await latest(id);
       const others = new Set(
@@ -170,8 +184,22 @@ function Weeks() {
       if (emptiesDay) {
         await deleteDay(session.id);
       } else {
-        await must(supabase.from("set_logs").delete().eq("session_id", session.id).eq("exercise_id", exerciseId));
-        await must(supabase.from("session_exercise_status").delete().eq("session_id", session.id).eq("exercise_id", exerciseId));
+        try {
+          // The sets go last, so that a connection lost in between never takes them.
+          await must(supabase.from("session_exercise_status").delete().eq("session_id", session.id).eq("exercise_id", exerciseId));
+          await must(supabase.from("set_logs").delete().eq("session_id", session.id).eq("exercise_id", exerciseId));
+        } catch (e) {
+          // Some of it may be gone all the same, when it was only the answer that got lost.
+          setToast({
+            id: Date.now(),
+            message: `${name} may be partly removed.`,
+            undo: async () => {
+              await restoreRows(session, exerciseId);
+              await refresh(session.id);
+            },
+          });
+          throw e;
+        }
         forgetUnsaved(session.id, exerciseId);
       }
       await refresh(session.id);
@@ -190,7 +218,7 @@ function Weeks() {
 
   const removeDay = useMutation({
     retry: 0,
-    networkMode: "always",
+    meta: { failed: "That wasn't deleted from your history." },
     mutationFn: async (id: string) => {
       const session = await latest(id);
       await deleteDay(id);
@@ -211,7 +239,7 @@ function Weeks() {
   const { start, sessions } = q.data;
   const overlays = (
     <>
-      <UndoToast toast={toast} onClose={() => setToast(null)} />
+      <UndoToast toast={toast} onClose={(id) => setToast((t) => (t?.id === id ? null : t))} />
       <ConfirmDeleteDay
         session={confirming}
         busy={removeDay.isPending}
@@ -242,7 +270,8 @@ function Weeks() {
 
   const weeks = new Map<number, HistorySession[]>();
   for (const s of sessions) {
-    const w = weekNumber(start, s.session_date);
+    // Days skipped before the first workout share one heading.
+    const w = Math.max(0, weekNumber(start, s.session_date));
     weeks.set(w, [...(weeks.get(w) ?? []), s]);
   }
   const ordered = [...weeks.entries()].sort((a, b) => b[0] - a[0]);
@@ -255,14 +284,15 @@ function Weeks() {
         const from = addDays(start, (week - 1) * 7);
         const sets = list.reduce((n, s) => n + s.set_logs.length, 0);
         const skipped = list.filter(isSkippedDay).length;
-        const workouts = list.length - skipped;
+        // Started, then cleared: still listed, to be deleted, but not a workout.
+        const workouts = list.length - skipped - list.filter(isEmptyDay).length;
         return (
           <details key={week} open={i === 0} className="group/week rounded-lg bg-surface">
             <summary className="flex min-h-16 cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-4 py-3 select-none [&::-webkit-details-marker]:hidden">
               <span>
-                <span className="block text-lg font-bold">Week {week}</span>
+                <span className="block text-lg font-bold">{week ? `Week ${week}` : "Before week 1"}</span>
                 <span className="num block text-sm text-ink-2">
-                  {dateRange(from, addDays(from, 6))}
+                  {week ? dateRange(from, addDays(from, 6)) : dateRange(list[list.length - 1].session_date, list[0].session_date)}
                 </span>
               </span>
               <span className="flex shrink-0 items-center gap-2 text-sm text-ink-2">
@@ -339,7 +369,7 @@ function SessionBlock({
       <ul className="pr-1.5 pl-4">
         {[...lines.entries()].map(([id, line]) => (
           <li key={id} className="flex items-center gap-2 py-0.5">
-            <Link href={`/history?exercise=${id}`} className="min-w-0 flex-1 truncate text-ink-2 underline-offset-4 hover:text-ink hover:underline">
+            <Link href={`/history?exercise=${id}&from=weeks`} className="min-w-0 flex-1 truncate text-ink-2 underline-offset-4 hover:text-ink hover:underline">
               {line.name}
             </Link>
             <span className="num text-right">
@@ -502,7 +532,7 @@ type Row = {
 
 type SessionGroup = { id: string; date: string; day: string; started: string; sets: Row[] };
 
-function ExerciseHistory({ id }: { id: string }) {
+function ExerciseHistory({ id, from }: { id: string; from: "weeks" | "exercises" }) {
   const exercises = useExercises();
   const name = exercises.data?.find((e) => e.id === id)?.name ?? "Exercise";
 
@@ -537,18 +567,24 @@ function ExerciseHistory({ id }: { id: string }) {
   for (const s of sessions) s.sets.sort((a, b) => a.set_number - b.set_number);
 
   const top = (s: SessionGroup) => s.sets.reduce((a, b) => (b.weight > a.weight || (b.weight === a.weight && b.reps > a.reps) ? b : a));
-  const points: ChartPoint[] = [...sessions].reverse().map((s) => {
+  // A set with no reps is a lift that failed, so it is listed but is nobody's best.
+  const lifted = sessions.map((s) => ({ ...s, sets: s.sets.filter((x) => x.reps > 0) })).filter((s) => s.sets.length > 0);
+  const points: ChartPoint[] = [...lifted].reverse().map((s) => {
     const t = top(s);
     return { date: s.date, weight: t.weight, reps: t.reps, day: s.day };
   });
-  const best = sessions.length
-    ? sessions.map((s) => ({ s, t: top(s) })).reduce((a, b) => (b.t.weight > a.t.weight || (b.t.weight === a.t.weight && b.t.reps > a.t.reps) ? b : a))
+  const best = lifted.length
+    ? lifted.map((s) => ({ s, t: top(s) })).reduce((a, b) => (b.t.weight > a.t.weight || (b.t.weight === a.t.weight && b.t.reps > a.t.reps) ? b : a))
     : null;
 
   return (
     <>
       <header className="mb-5 flex min-h-12 items-center gap-3">
-        <LinkButton href="/history" size="icon-sm" aria-label="All exercises">
+        <LinkButton
+          href={from === "weeks" ? "/history" : "/history?view=exercises"}
+          size="icon-sm"
+          aria-label={from === "weeks" ? "Back to weeks" : "All exercises"}
+        >
           <ArrowLeft size={18} aria-hidden />
         </LinkButton>
         <h1 className="text-2xl font-bold">{name}</h1>
@@ -611,9 +647,10 @@ type DayEntry = { entry_date: string; kcal: number; servings: number; nutrients:
 function FoodDays() {
   const profileQuery = useProfile();
   const profile = profileQuery.data;
-  const since = addDays(ymd(), -29);
+  const today = useToday();
+  const since = addDays(today, -29);
   const q = useQuery({
-    queryKey: ["history", "food", since],
+    queryKey: ["history", "food", today],
     // Always fresh: food gets logged elsewhere without touching this cache.
     staleTime: 0,
     queryFn: async () =>
@@ -622,6 +659,8 @@ function FoodDays() {
           .from("food_entries")
           .select("entry_date,kcal,servings,nutrients")
           .gte("entry_date", since)
+          // Food can be planned ahead, which is not history yet.
+          .lte("entry_date", today)
           .order("entry_date", { ascending: false }),
       ) as DayEntry[],
   });
@@ -654,7 +693,9 @@ function FoodDays() {
   }
 
   const mean = (list: number[]) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : null);
-  const known = (k: "fiber" | "sugar") => days.map((d) => d[k]).filter((x) => x != null);
+  // Today is still being eaten, so it is listed but left out of the averages, unless it is all there is.
+  const whole = days.some((d) => d.date !== today) ? days.filter((d) => d.date !== today) : days;
+  const known = (k: "fiber" | "sugar") => whole.map((d) => d[k]).filter((x) => x != null);
   const fiber = known("fiber");
   const sugar = known("sugar");
   const avgFiber = mean(fiber);
@@ -667,12 +708,14 @@ function FoodDays() {
     <div className="space-y-3">
       <div className="rounded-lg bg-surface p-5">
         <p className="text-sm font-semibold text-ink-2">
-          Daily average, last 30 days · {days.length} {days.length === 1 ? "day" : "days"} logged
+          {whole === days && days[0].date === today
+            ? "Today so far"
+            : `Daily average, last 30 days · ${whole.length} ${whole.length === 1 ? "day" : "days"} logged${whole === days ? "" : ", not counting today"}`}
         </p>
         <dl className="num mt-3 grid grid-cols-3 gap-3">
           <div>
             <dt className="text-xs text-ink-3">Calories</dt>
-            <dd className="text-lg font-bold">{Math.round(mean(days.map((d) => d.kcal))!).toLocaleString()}</dd>
+            <dd className="text-lg font-bold">{Math.round(mean(whole.map((d) => d.kcal))!).toLocaleString()}</dd>
             <dd className="text-xs text-ink-3">goal {profile.calorie_goal.toLocaleString()}</dd>
           </div>
           <div>

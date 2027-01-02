@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 
 type Detector = { detect(source: HTMLVideoElement): Promise<{ rawValue: string }[]> };
+/** This many failures in a row is not a few bad frames: the decoder itself is not working. */
+const GIVE_UP_AFTER = 15;
 const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e"];
 
 async function createDetector(): Promise<Detector> {
@@ -15,7 +17,10 @@ async function createDetector(): Promise<Detector> {
       /* fall through to the ponyfill */
     }
   }
-  const { BarcodeDetector } = await import("barcode-detector/ponyfill");
+  const { BarcodeDetector, prepareZXingModule } = await import("barcode-detector/ponyfill");
+  // Its decoder is served with the app. It would otherwise come from a CDN, which can be blocked.
+  const decoder = new URL("zxing-wasm/reader/zxing_reader.wasm", import.meta.url).href;
+  prepareZXingModule({ overrides: { locateFile: (path: string, prefix: string) => (path.endsWith(".wasm") ? decoder : prefix + path) } });
   return new BarcodeDetector({ formats: FORMATS as never }) as unknown as Detector;
 }
 
@@ -51,10 +56,12 @@ export function Scanner({ onDetected }: { onDetected: (code: string) => void }) 
         const detector = await createDetector();
         setReady(true);
 
+        let failures = 0;
         const tick = async () => {
           if (stopped) return;
           try {
             const found = await detector.detect(video);
+            failures = 0;
             const code = found.find((f) => /^\d{6,14}$/.test(f.rawValue))?.rawValue;
             if (code) {
               stopped = true;
@@ -63,7 +70,13 @@ export function Scanner({ onDetected }: { onDetected: (code: string) => void }) 
               return;
             }
           } catch {
-            /* a frame that fails to decode is normal; keep looking */
+            // A frame that fails to decode now and then is normal; keep looking.
+            if (++failures >= GIVE_UP_AFTER) {
+              stopped = true;
+              stream?.getTracks().forEach((t) => t.stop());
+              setError("The scanner could not start. Check your signal, or type the barcode number instead.");
+              return;
+            }
           }
           timer = setTimeout(tick, 200);
         };

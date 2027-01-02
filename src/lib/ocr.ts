@@ -3,6 +3,27 @@ import { wordsToGrid, type Grid, type OcrWord } from "./sheet-import";
 // iPhones refuse to draw on a canvas above 16,777,216 pixels and hand back a blank one.
 const MAX_PIXELS = 16_000_000;
 
+// The reader is served with the app, so no other site's code ever sees the picture. The address is
+// written out in full because it runs from a worker, which has no address of its own.
+const at = (url: URL) => new URL(url, window.location.href).href;
+const SIMD = [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11];
+
+async function startReader(onProgress: (fraction: number) => void) {
+  const { createWorker, OEM } = await import("tesseract.js");
+  // Older phones can't run the faster build.
+  const core = WebAssembly.validate(new Uint8Array(SIMD))
+    ? new URL("tesseract.js-core/tesseract-core-simd-lstm.wasm.js", import.meta.url)
+    : new URL("tesseract.js-core/tesseract-core-lstm.wasm.js", import.meta.url);
+  return createWorker("eng", OEM.LSTM_ONLY, {
+    workerPath: at(new URL("tesseract.js/dist/worker.min.js", import.meta.url)),
+    corePath: at(core),
+    langPath: at(new URL("/ocr", window.location.href)),
+    logger: (m: { status: string; progress: number }) => {
+      if (m.status === "recognizing text") onProgress(m.progress);
+    },
+  });
+}
+
 /**
  * Reads a screenshot of a workout spreadsheet into a grid of cell text.
  * Runs entirely in the browser with the open-source Tesseract engine: no account,
@@ -23,12 +44,7 @@ export async function readScreenshot(file: File, onProgress: (fraction: number) 
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
 
-  const { createWorker } = await import("tesseract.js");
-  const worker = await createWorker("eng", 1, {
-    logger: (m: { status: string; progress: number }) => {
-      if (m.status === "recognizing text") onProgress(m.progress);
-    },
-  });
+  const worker = await startReader(onProgress);
   try {
     const { data } = await worker.recognize(canvas, {}, { blocks: true });
     const words: OcrWord[] = [];

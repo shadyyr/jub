@@ -2,12 +2,14 @@
 
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useAuth } from "@/components/providers";
 import { Button, ErrorNote, Field, inputClass } from "@/components/ui";
-import { isConfigured, supabase } from "@/lib/supabase";
+import { isConfigured, linkConfirmed, linkError, supabase } from "@/lib/supabase";
 
 type Mode = "in" | "up";
+
+const never = () => () => {};
 
 const COPY: Record<Mode, { tab: string; title: string; blurb: string; submit: string }> = {
   in: {
@@ -39,6 +41,22 @@ export default function LoginPage() {
     if (!loading && user) router.replace("/food");
   }, [loading, user, router]);
 
+  // Someone arriving from a link in an email that no longer works. The server can't see that part of the address.
+  const fromLink = useSyncExternalStore(never, () => linkError, () => null);
+  const confirmed = useSyncExternalStore(never, () => linkConfirmed, () => false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const canResend = mode === "in" && (unconfirmed || (!!fromLink && !notice));
+
+  async function resend() {
+    setBusy(true);
+    setError(null);
+    const { error: failed } = await supabase.auth.resend({ type: "signup", email, options: { emailRedirectTo: window.location.origin } });
+    setBusy(false);
+    if (failed) return setError(failed.message);
+    setUnconfirmed(false);
+    setNotice(`If ${email} still needs confirming, a new link is on its way. Use the newest one, as older links stop working.`);
+  }
+
   const mismatch = mode === "up" && confirm !== "" && confirm !== password;
   const copy = COPY[mode];
 
@@ -61,6 +79,7 @@ export default function LoginPage() {
     setBusy(true);
     setError(null);
     setNotice(null);
+    setUnconfirmed(false);
     const res =
       mode === "in"
         ? await supabase.auth.signInWithPassword({ email, password })
@@ -73,8 +92,11 @@ export default function LoginPage() {
       if (res.data.session) setEmail("");
     }
     if (res.error) {
+      setUnconfirmed(res.error.code === "email_not_confirmed" || /not confirmed/i.test(res.error.message));
       setError(
-        mode === "in" && /invalid login/i.test(res.error.message)
+        /not confirmed/i.test(res.error.message)
+          ? "That email address hasn't been confirmed yet. Open the link we sent you, or get a new one below."
+          : mode === "in" && /invalid login/i.test(res.error.message)
           ? "That email and password do not match an account. Check them, or create an account."
           : res.error.message,
       );
@@ -173,11 +195,27 @@ export default function LoginPage() {
               {notice}
             </p>
           ) : null}
+          {confirmed && !notice && !error ? (
+            <p role="status" className="rounded-md bg-surface-2 px-3.5 py-3 text-sm">
+              Your email is confirmed. Sign in to get started.
+            </p>
+          ) : null}
+          {fromLink && !notice && !error ? (
+            <p role="alert" className="rounded-md bg-surface-2 px-3.5 py-3 text-sm">
+              {fromLink === "otp_expired" ? "That link has expired or was already used." : "That link didn't work."} If you&apos;ve confirmed your
+              address before, just sign in. If not, type your email above and get a new link.
+            </p>
+          ) : null}
           <ErrorNote error={error} />
 
           <Button type="submit" variant="primary" disabled={busy || mismatch} className="w-full">
             {busy ? "One moment…" : copy.submit}
           </Button>
+          {canResend ? (
+            <Button className="w-full" disabled={busy || !/\S+@\S+/.test(email)} onClick={resend}>
+              Send a new confirmation link
+            </Button>
+          ) : null}
           {mode === "up" ? (
             <p className="text-sm text-ink-2">We will email you a link to confirm the address before your first sign-in.</p>
           ) : null}

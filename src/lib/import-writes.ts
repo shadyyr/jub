@@ -79,6 +79,9 @@ export type Journal = {
   sameUser: () => void;
 };
 
+/** A cell can hold a page of text, and a name can't. */
+const short = (name: string) => name.slice(0, 200);
+
 const workingName = (record: ImportRecord) => `${record.name} (importing…)`;
 
 // --- After an import that was cut off ---------------------------------------------------
@@ -238,7 +241,7 @@ export async function runImport(sheet: Sheet, opts: RunOptions, shown: ImportPla
     if (byName.has(ex.key)) continue;
     const id = crypto.randomUUID();
     byName.set(ex.key, id);
-    fresh.push({ id, name: ex.name });
+    fresh.push({ id, name: short(ex.name) });
   }
   const exercises = [...new Set(days.flatMap((d) => d.exercises.map((ex) => byName.get(ex.key)!)))];
   const place = (key: string) => exercises.indexOf(byName.get(key)!);
@@ -274,7 +277,7 @@ export async function runImport(sheet: Sheet, opts: RunOptions, shown: ImportPla
     await save("routines", [{ id: routineId, name: workingName(record), is_active: false }]);
     await save(
       "routine_days",
-      days.map((d, i) => ({ id: dayIds[i], routine_id: routineId, name: d.name, position: i, is_rest: d.rest })),
+      days.map((d, i) => ({ id: dayIds[i], routine_id: routineId, name: short(d.name), position: i, is_rest: d.rest })),
     );
     await save(
       "routine_day_exercises",
@@ -298,7 +301,7 @@ export async function runImport(sheet: Sheet, opts: RunOptions, shown: ImportPla
       "workout_sessions",
       workouts.map((s) => {
         const at = new Date(Math.min(now, new Date(`${s.date}T12:00:00`).getTime())).toISOString();
-        return { id: s.id, routine_day_id: dayIds[s.day], day_name: days[s.day].name, session_date: s.date, started_at: at, completed_at: at };
+        return { id: s.id, routine_day_id: dayIds[s.day], day_name: short(days[s.day].name), session_date: s.date, started_at: at, completed_at: at };
       }),
     );
     await save(

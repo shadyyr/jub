@@ -12,7 +12,7 @@ export type Measure = { amount: number; unit: BaseUnit };
 /** "serving" plus the units a food can be measured in. */
 export type UnitId = "serving" | "g" | "oz" | "lb" | "ml" | "floz" | "cup" | "tbsp" | "tsp" | "l";
 
-type UnitDef = { id: UnitId | "gal" | "qt" | "pt"; label: string; base: BaseUnit; size: number; hidden?: boolean };
+type UnitDef = { id: UnitId | "gal" | "qt" | "pt" | "cl" | "dl" | "kg"; label: string; base: BaseUnit; size: number; hidden?: boolean };
 
 /** US customary volumes, which is what American labels use. */
 const UNITS: UnitDef[] = [
@@ -29,6 +29,9 @@ const UNITS: UnitDef[] = [
   { id: "gal", label: "gal", base: "ml", size: 3785.41, hidden: true },
   { id: "qt", label: "qt", base: "ml", size: 946.353, hidden: true },
   { id: "pt", label: "pt", base: "ml", size: 473.176, hidden: true },
+  { id: "cl", label: "cl", base: "ml", size: 10, hidden: true },
+  { id: "dl", label: "dl", base: "ml", size: 100, hidden: true },
+  { id: "kg", label: "kg", base: "g", size: 1000, hidden: true },
 ];
 
 const byId = new Map(UNITS.map((u) => [u.id, u]));
@@ -113,6 +116,9 @@ export function switchUnit(a: Amount, unit: UnitId, measure: Measure | null): Am
 // Reading a measure out of label text such as "1 cup (240 ml)", "2 tbsp", "8 fl oz" or "30 g".
 const LABEL_UNITS: [RegExp, UnitDef["id"]][] = [
   [/^(ml|millilit(?:er|re)s?)$/, "ml"],
+  [/^(cl|centilit(?:er|re)s?)$/, "cl"],
+  [/^(dl|decilit(?:er|re)s?)$/, "dl"],
+  [/^(kgs?|kilos?|kilograms?)$/, "kg"],
   [/^(l|lit(?:er|re)s?)$/, "l"],
   [/^floz$/, "floz"],
   [/^(cups?|c)$/, "cup"],
@@ -132,7 +138,7 @@ const THOUSANDS = /^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/;
 function parseNumber(s: string, unit: UnitDef["id"]): number | null {
   const t = s.trim();
   // Nobody labels a pack in thousands of these, so "1,500 l" is a litre and a half.
-  const large = ["l", "gal", "qt", "pt", "lb"].includes(unit);
+  const large = ["l", "gal", "qt", "pt", "lb", "kg", "cl", "dl"].includes(unit);
   if (!large && THOUSANDS.test(t)) return Number(t.replace(/,/g, ""));
   const frac = t.match(/^(\d+)\s+(\d+)\/(\d+)$/) ?? t.match(/^()(\d+)\/(\d+)$/);
   if (frac) return Number(frac[1] || 0) + Number(frac[2]) / Number(frac[3]);
@@ -140,21 +146,29 @@ function parseNumber(s: string, unit: UnitDef["id"]): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+const FRACTIONS: Record<string, string> = { "½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4", "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8" };
+
 export function measureFromLabel(label: string): Measure | null {
   // Two-word units become one word so the reader below sees them whole.
-  const text = label.toLowerCase().replace(/fl\.?\s*oz\.?|fluid\s*ounces?/g, "floz");
+  const text = label
+    .toLowerCase()
+    .replace(/[½⅓⅔¼¾⅛⅜⅝⅞]/g, (c) => ` ${FRACTIONS[c]}`)
+    .replace(/fl\.?\s*oz\.?|fluid\s*ounces?/g, "floz")
+    // "2-3 cups" is not one amount, so neither end of it is taken for one. "1 - 30 g" is one of 30 g.
+    .replace(/(^|\s)1\s+[-–]\s+(?=\d)/g, "$1")
+    .replace(/\d+(?:[.,]\d+)?\s*(?:-|–|to)\s*\d+(?:[.,]\d+)?(?=\s*[a-z])/g, "");
   // A metric amount in brackets is the most exact: "1 cup (240 ml)".
   const candidates = [...text.matchAll(/([1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?(?!\d)|\d+(?:[.,]\d+)?(?:\s+\d+\/\d+)?|\d+\/\d+)\s*([a-z][a-z.\s]*?[a-z.]?)(?=$|[\s)(,;])/g)];
   let best: Measure | null = null;
   for (const m of candidates) {
-    const word = m[2].trim();
+    const word = m[2].trim().replace(/\.$/, "");
     const hit = LABEL_UNITS.find(([re]) => re.test(word));
     const amount = hit ? parseNumber(m[1], hit[1]) : null;
     if (!amount || !hit) continue;
     const u = byId.get(hit[1])!;
     const measure: Measure = { amount: amount * u.size, unit: u.base };
     // Prefer grams or millilitres when the label gives both.
-    if (u.id === "g" || u.id === "ml") return roundMeasure(measure);
+    if (["g", "ml", "cl", "dl", "kg"].includes(u.id)) return roundMeasure(measure);
     best ??= measure;
   }
   return best ? roundMeasure(best) : null;

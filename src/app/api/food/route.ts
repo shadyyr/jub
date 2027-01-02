@@ -1,8 +1,12 @@
+import { refuse } from "@/lib/api-guard";
 import { lookupBarcode, searchFoods } from "@/lib/off";
 
 // GET /api/food?barcode=0123456789012  -> { food: FoodDraft | null }
 // GET /api/food?q=greek yogurt         -> { foods: FoodDraft[] }
+// For signed-in users only, with their access token as "Authorization: Bearer ...".
 export async function GET(request: Request) {
+  const refused = await refuse(request);
+  if (refused) return refused;
   const { searchParams } = new URL(request.url);
   const barcode = searchParams.get("barcode")?.trim();
   const q = searchParams.get("q")?.trim();

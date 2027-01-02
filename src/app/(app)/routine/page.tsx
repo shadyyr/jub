@@ -1,9 +1,10 @@
 "use client";
 
-import { notifyManager, onlineManager, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { notifyManager, onlineManager, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowLeft, ArrowUp, Pencil, Plus, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Button, ErrorNote, Field, LinkButton, NotLoaded, Panel, inputClass } from "@/components/ui";
+import { notice } from "@/components/notices";
 import { Refused, UndoToast, type Toast } from "@/components/undo-toast";
 import { parseYmd, shortDate, ymd } from "@/lib/format";
 import { useExercises, useRecentSessions, useRoutines, useToday } from "@/lib/hooks";
@@ -72,7 +73,12 @@ export default function RoutinePage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
-  const closeToast = useCallback(() => setToast(null), []);
+  const closeToast = useCallback((id: number) => setToast((t) => (t?.id === id ? null : t)), []);
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => void (here.current = false);
+  }, []);
   // Laid over the stored split by useRoutines, so the page answers at once and a failed edit
   // drops back to what is stored.
   const edits = useWaitingEdits();
@@ -100,7 +106,7 @@ export default function RoutinePage() {
       ...(sessions ? [qc.invalidateQueries({ queryKey: ["sessions-recent"] })] : []),
       ...(qc.isMutating({ mutationKey: QUEUE.mutationKey }) > 1
         ? []
-        : [qc.invalidateQueries({ queryKey: ["routines"] }), qc.invalidateQueries({ queryKey: ["exercises"] })]),
+        : ["routines", "exercises", "history"].map((k) => qc.invalidateQueries({ queryKey: [k] }))),
     ]);
 
   const edit = useMutation({
@@ -129,6 +135,7 @@ export default function RoutinePage() {
           : error instanceof Refused
             ? error.message
             : `${failed} Check your connection and try again.`;
+      if (!here.current) return notice(e.key, message);
       setFailures((f) => [...f.filter((x) => x.key !== e.key), { key: e.key, message }]);
     },
     onSettled: (_, __, e) => {
@@ -217,6 +224,7 @@ export default function RoutinePage() {
           online={online}
           onCancel={() => setCreating(false)}
           onCreated={async (created) => {
+            if (!created) return;
             await qc.cancelQueries({ queryKey: ["routines"] });
             qc.setQueryData<Routine[]>(["routines"], (now) => [
               ...(now ?? []).filter((r) => r.id !== created.id).map((r) => ({ ...r, is_active: false })),
@@ -265,6 +273,8 @@ export default function RoutinePage() {
         notify={notify}
         onDeleted={() => setSelected(null)}
       />
+      {/* Room to scroll the end of the page out from under the note about unsaved changes. */}
+      {anyWaiting ? <div aria-hidden className="h-24" /> : null}
     </>
   );
 }
@@ -330,18 +340,25 @@ function NewRoutine({
   canCancel: boolean;
   online: boolean;
   onCancel: () => void;
-  onCreated: (created: Routine) => void;
+  /** Given null when it was cancelled in time. */
+  onCreated: (created: Routine | null) => void;
 }) {
   const [name, setName] = useState("");
   const [template, setTemplate] = useState(TEMPLATES[0].id);
   // Chosen once, so trying again after a dropped connection doesn't make a second split.
   const [ids] = useState(() => ({ routine: crypto.randomUUID(), days: TEMPLATES[0].days.concat("", "", "").map(() => crypto.randomUUID()) }));
   const tries = useRef(0);
+  const before = useRef<{ id: string }[] | null>(null);
   const qc = useQueryClient();
 
+  // Also true for one sent from here before this screen was left and come back to.
+  const creating = useIsMutating({ mutationKey: CREATE, predicate: (m) => !cancelled.has(m.state.variables as string) }) > 0;
   const create = useMutation({
     ...QUEUE,
-    mutationFn: async (): Promise<Routine> => {
+    mutationKey: CREATE,
+    meta: { failed: "Your new split wasn't created." },
+    mutationFn: async (id: string): Promise<Routine | null> => {
+      if (cancelled.has(id)) return null;
       const t = TEMPLATES.find((x) => x.id === template)!;
       const title = name.trim() || (t.days.length ? t.label : "My split");
       // It is put in use last, so a dropped connection can't leave a half-made split in use.
@@ -351,12 +368,27 @@ function NewRoutine({
       // Left over when an earlier try got this far with a longer shape.
       const spare = ids.days.slice(days.length);
       if (tries.current > 1) unwrap(await supabase.from("routine_days").delete().in("id", spare).select("id"));
+      if (cancelled.has(id)) {
+        unwrap(await supabase.from("routines").delete().eq("id", id).select("id"));
+        return null;
+      }
+      // How the others stood, noted once, as a second try may find them already switched.
+      before.current ??= (
+        unwrap(await supabase.from("routines").select("id,name,is_active,schedule_from,skips_through").retry(false)) as { id: string }[]
+      ).filter((r) => r.id !== id);
       await putInUse(ids.routine);
+      if (cancelled.has(id)) {
+        // Too late to stop it, so everything is put back as it was.
+        if (before.current.length) unwrap(await supabase.from("routines").upsert(before.current, { onConflict: "id" }).select("id"));
+        unwrap(await supabase.from("routines").delete().eq("id", id).select("id"));
+        return null;
+      }
       return {
         id: ids.routine,
         name: title,
         is_active: true,
         schedule_from: ymd(),
+        skips_through: null,
         starts_on: null,
         starts_on_set_at: null,
         routine_days: days.map((d) => ({ ...d, routine_day_exercises: [] })),
@@ -371,7 +403,8 @@ function NewRoutine({
       onSubmit={(e) => {
         e.preventDefault();
         tries.current += 1;
-        create.mutate();
+        before.current = null;
+        create.mutate(ids.routine);
         holdPage(qc);
       }}
     >
@@ -402,21 +435,62 @@ function NewRoutine({
         ))}
       </fieldset>
       <Field label="Name (optional)">
-        <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Winter bulk" />
+        <input className={inputClass} maxLength={200} value={name} onChange={(e) => setName(e.target.value)} placeholder="Winter bulk" />
       </Field>
       <ErrorNote error={create.error ? "Couldn't create the split. Check your connection and try again." : null} />
-      {create.isPending && !online ? (
+      {creating && !online ? (
         <p className="text-sm text-ink-2">You&apos;re offline. Keep this page open and the split will be created once you have signal.</p>
       ) : null}
       <div className="flex gap-2">
-        {canCancel ? <Button onClick={onCancel}>Cancel</Button> : null}
-        <Button type="submit" variant="primary" disabled={create.isPending} className="flex-1">
-          {create.isPending ? "Creating…" : "Create split"}
+        {canCancel ? (
+          <Button
+            onClick={() => {
+              // It may have been sent before this screen was left and come back to.
+              for (const m of qc.getMutationCache().findAll({ mutationKey: CREATE, status: "pending" })) cancelled.add(m.state.variables as string);
+              // One that failed may have left part of itself behind. If this fails too, it can be deleted by hand.
+              if (create.isError) {
+                void supabase
+                  .from("routines")
+                  .delete()
+                  .eq("id", ids.routine)
+                  .eq("is_active", false)
+                  .then(() => qc.invalidateQueries({ queryKey: ["routines"] }));
+              }
+              onCancel();
+            }}
+          >
+            Cancel
+          </Button>
+        ) : null}
+        <Button type="submit" variant="primary" disabled={creating} className="flex-1">
+          {creating ? "Creating…" : "Create split"}
         </Button>
       </div>
     </form>
   );
 }
+
+const CREATE = [...QUEUE.mutationKey, "create"];
+/** New splits given up on while they were still waiting to be made. */
+const cancelled = new Set<string>();
+
+/** Saves what was typed in a box that is taken off the page, as going back does, before it is left. */
+function useSaveOnLeave(save: () => void, ...ids: string[]) {
+  const latest = useEffectEvent(() => {
+    // Not when it was taken off because it, or what it was in, was removed.
+    if (!ids.some((id) => removed.has(id))) save();
+  });
+  useEffect(() => () => latest(), []);
+}
+/** What has just been removed, until it is off the page. */
+const removed = new Set<string>();
+function justRemoved(id: string) {
+  removed.add(id);
+  setTimeout(() => removed.delete(id), 1000);
+}
+const blurOnEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  if (e.key === "Enter") e.currentTarget.blur();
+};
 
 type Run = (edit: Edit) => void;
 /** Shows a note after something is removed; `restore` puts it back. */
@@ -523,6 +597,7 @@ function RoutineEditor({
       fn: async () => mustChange(unwrap(await supabase.from("routines").update({ name: next }).eq("id", routine.id).select("id"))),
     });
   };
+  useSaveOnLeave(rename, routine.id);
 
   const useSplit = () => {
     let done: Patch = (splits) => splits;
@@ -537,6 +612,7 @@ function RoutineEditor({
   };
 
   const remove = () => {
+    justRemoved(routine.id);
     // Kept outside the request, so a second try still knows what the first one did.
     let tookOver: string | null = null;
     let done: Patch = (splits) => splits;
@@ -574,7 +650,9 @@ function RoutineEditor({
           <input
             className={inputClass}
             value={name ?? routine.name}
+            maxLength={200}
             onChange={(e) => setName(e.target.value)}
+            onKeyDown={blurOnEnter}
             onBlur={rename}
           />
         </Field>
@@ -689,6 +767,9 @@ function StartDate({ routine, inUse, run }: { routine: Routine; inUse: boolean; 
     if (whole && (value !== routine.starts_on || !linedUp)) save(value);
     else setDraft(null);
   };
+  useSaveOnLeave(() => {
+    if (draft != null && !typing.current) commit(draft);
+  }, routine.id);
 
   const schedule = inUse && recent.data ? scheduleOf(routine, recent.data, today) : null;
   const onSplit = (s: { routine_day_id: string | null }) => days.some((d) => d.id === s.routine_day_id);
@@ -842,8 +923,10 @@ function DayEditor({
       fn: async () => mustChange(unwrap(await supabase.from("routine_days").update({ name: next }).eq("id", day.id).select("id"))),
     });
   };
+  useSaveOnLeave(rename, day.id, day.routine_id);
 
   const remove = () => {
+    justRemoved(day.id);
     // Noted before deleting and kept outside the request, so a second try after a lost answer
     // can still offer to undo.
     let gone: DayRow | undefined;
@@ -887,7 +970,9 @@ function DayEditor({
           aria-label="Day name"
           className="h-10 min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 text-lg font-semibold font-bold hover:bg-surface-2 focus:border-ink focus:bg-surface-2 focus:outline-none"
           value={name ?? day.name}
+          maxLength={200}
           onChange={(e) => setName(e.target.value)}
+          onKeyDown={blurOnEnter}
           onBlur={rename}
         />
         <Button variant="quiet" size="icon-sm" aria-label={`Move ${day.name} up`} disabled={!onUp} onClick={onUp}>
@@ -940,6 +1025,7 @@ function DayEditor({
               className={inputClass}
               list={listId}
               placeholder="Add an exercise"
+              maxLength={200}
               aria-label={`Add an exercise to ${day.name}`}
               value={adding}
               onChange={(e) => {
@@ -1052,6 +1138,7 @@ function ExerciseEditor({
   }
 
   const remove = () => {
+    justRemoved(item.id);
     // Noted before deleting and kept outside the request, so a second try after a lost answer
     // can still offer to undo.
     let gone: SlotRow | undefined;
@@ -1084,7 +1171,7 @@ function ExerciseEditor({
 
   const save = (patch: Partial<Pick<RoutineDayExercise, "target_sets" | "rep_min" | "rep_max" | "to_failure">>) =>
     run({
-      key: `${"to_failure" in patch ? "failure" : "target"}:${item.id}`,
+      key: `${Object.keys(patch)[0]}:${item.id}`,
       failed: `Couldn't save the change to ${name} on ${dayName}.`,
       patch: changeSlot(item, patch),
       fn: async () => mustChange(unwrap(await supabase.from("routine_day_exercises").update(patch).eq("id", item.id).select("id"))),
@@ -1098,10 +1185,16 @@ function ExerciseEditor({
     setSets(null);
     setMin(null);
     setMax(null);
-    if (s !== item.target_sets || lo !== item.rep_min || hi !== item.rep_max) {
-      save({ target_sets: s, rep_min: lo, rep_max: hi });
-    }
+    // Only what was changed here, as the rest may have been changed on another device.
+    const sets = s !== item.target_sets ? { target_sets: s } : {};
+    const reps = lo !== item.rep_min || hi !== item.rep_max ? { rep_min: lo, rep_max: hi } : {};
+    for (const patch of [sets, reps]) if (Object.keys(patch).length) save(patch);
   }
+  useSaveOnLeave(() => {
+    // Half of "15" is not a maximum of 1.
+    if (max && Number(max) < Number(shown.min)) return;
+    commit();
+  }, item.id, item.routine_day_id);
 
   const digits = (set: (v: string) => void) => (e: React.ChangeEvent<HTMLInputElement>) =>
     set(e.target.value.replace(/\D/g, "").slice(0, 3));
@@ -1121,6 +1214,7 @@ function ExerciseEditor({
             aria-label={`New name for ${name}`}
             autoFocus
             onFocus={(e) => e.target.select()}
+            maxLength={200}
             value={newName ?? name}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => e.key === "Escape" && stopRenaming()}
@@ -1166,17 +1260,17 @@ function ExerciseEditor({
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-ink-2">
         <label className="flex items-center gap-2">
           Sets
-          <input className={`${smallInput} w-14`} inputMode="numeric" value={shown.sets} onChange={digits(setSets)} onBlur={commit} />
+          <input className={`${smallInput} w-14`} inputMode="numeric" value={shown.sets} onChange={digits(setSets)} onKeyDown={blurOnEnter} onBlur={commit} />
         </label>
-        <span className="flex items-center gap-2">
+        <span className="flex flex-wrap items-center gap-2">
           Reps
-          <input className={`${smallInput} w-14`} inputMode="numeric" aria-label={`${name} minimum reps`} value={shown.min} onChange={digits(setMin)} onBlur={commit} />
+          <input className={`${smallInput} w-14`} inputMode="numeric" aria-label={`${name} minimum reps`} value={shown.min} onChange={digits(setMin)} onKeyDown={blurOnEnter} onBlur={commit} />
           {item.to_failure ? (
             <span>to failure</span>
           ) : (
             <>
               <span aria-hidden>to</span>
-              <input className={`${smallInput} w-14`} inputMode="numeric" aria-label={`${name} maximum reps`} value={shown.max} onChange={digits(setMax)} onBlur={commit} />
+              <input className={`${smallInput} w-14`} inputMode="numeric" aria-label={`${name} maximum reps`} value={shown.max} onChange={digits(setMax)} onKeyDown={blurOnEnter} onBlur={commit} />
             </>
           )}
         </span>

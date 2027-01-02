@@ -23,7 +23,8 @@ export type Edit = {
 export type WaitingEdit = Edit & { id: string };
 
 // Every write to a split waits its turn, so each one starts from what the last one left behind.
-export const QUEUE = { mutationKey: ["split-edit"], scope: { id: "split-edit" } };
+// Without signal they wait, which Edit split says.
+export const QUEUE = { mutationKey: ["split-edit"], scope: { id: "split-edit" }, networkMode: "online" as const };
 
 const NONE: WaitingEdit[] = [];
 let waiting = NONE;

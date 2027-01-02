@@ -189,12 +189,15 @@ const plainPairs = (cell: string) =>
     .map((m) => [Number(m[1]), Number(m[2])] as const);
 
 /**
- * Whether a sheet seems to write its sets reps first. Across most of its sets, either the second
- * number is more than anyone's usual reps and the first is not, or only the first one matches
- * the reps the row aims for.
+ * Whether a sheet seems to write its sets reps first. What tells is a number that can only be a
+ * weight, being more than anyone's usual reps or far more than the row aims for. "10 x 15" may be
+ * either, so which of its numbers is larger only tips the scale, and never decides alone.
  */
 function looksRepsFirst(sheet: Pick<Sheet, "cells" | "roles">): boolean {
   let turned = 0;
+  let straight = 0;
+  let sure = false;
+  const heavy = new Set<number>();
   let all = 0;
   let target: Target | null = null;
   sheet.cells.forEach((row, r) => {
@@ -202,12 +205,22 @@ function looksRepsFirst(sheet: Pick<Sheet, "cells" | "roles">): boolean {
     target = parseTarget(row[1]) ?? (sheet.roles[r] === "more" ? target : null);
     const aim = target;
     const fits = (n: number) => !!aim && n >= aim.repMin - 2 && n <= (aim.repMax ?? aim.repMin) + 2;
+    // A few more reps than planned is a good day, not a weight.
+    const isWeight = (n: number, reps: number) => reps % 1 === 0 && reps <= 30 && n > reps && (n > 30 || (fits(reps) && n > (aim!.repMax ?? aim!.repMin) + 7));
     for (const [a, b] of row.slice(WEEK_COL).flatMap(plainPairs)) {
       all++;
-      if (a % 1 === 0 && a <= 30 && b > a && (b > 30 || (fits(a) && !fits(b)))) turned++;
+      if (isWeight(b, a)) {
+        turned++;
+        // Over 30 may be one exercise done for very high reps, such as calves. Over 60, or on a second exercise, it isn't.
+        if (b > 60 || b <= 30) sure = true;
+        heavy.add(r);
+      }
+      else if (isWeight(a, b)) straight++;
+      else if (b > a) turned += 0.5;
+      else if (a > b) straight += 0.5;
     }
   });
-  return all > 1 && turned / all > 0.6;
+  return (sure || heavy.size > 1) && all > 1 && turned / (turned + straight) > 0.6;
 }
 
 /**
@@ -663,6 +676,18 @@ export function readSheet(raw: Grid, today: string = ymd()): Sheet {
     for (const [r, es] of heads) heads.set(r, es.map((e) => later(r, e)));
     for (const [r, e] of side) side.set(r, later(r, e));
   }
+  // Weeks of the calendar go back to 1 after New Year, and come after week 52 all the same.
+  const pastNewYear = (es: Entry[]) => {
+    let before = 0;
+    return es.map((e, i) => {
+      const last = es[i - 1]?.number ?? 0;
+      if (e.number === 1 && (last === 52 || last === 53)) before = last;
+      return before && e.number != null ? { ...e, number: e.number + before } : e;
+    });
+  };
+  for (const [r, es] of heads) heads.set(r, pastNewYear(es));
+  const down = [...side.keys()];
+  pastNewYear([...side.values()]).forEach((e, i) => side.set(down[i], e));
   const marked = headings.length ? headings.flatMap((r) => heads.get(r)!) : [...side.values()];
   const starts = headings.length ? headings : [...side.keys()];
   const hasLogged = starts.flatMap((r, i) => {
@@ -1014,6 +1039,24 @@ function orderedWeeks(read: (number | null)[]): number[] {
 }
 
 /**
+ * The spreadsheet's own row numbers, which a screenshot shows down its left side. They count up by
+ * one and share a narrow column of their own, which tells them from a name like "1 arm row".
+ */
+function rowNumbers(lines: OcrWord[][]): Set<OcrWord> {
+  const first = lines.flatMap((line) => {
+    const w = line.reduce<OcrWord | null>((a, b) => (a && a.x0 <= b.x0 ? a : b), null);
+    return w && line.length ? [w] : [];
+  });
+  const isNumber = (w: OcrWord) => /^\d{1,4}$/.test(w.text.trim());
+  const numbers = first.filter(isNumber);
+  const inOrder = numbers.filter((w, i) => i > 0 && Number(w.text) - Number(numbers[i - 1].text) === 1).length;
+  if (numbers.length < 3 || numbers.length < first.length * 0.6 || inOrder < (numbers.length - 1) * 0.6) return new Set();
+  const edge = Math.max(...numbers.map((w) => w.x1));
+  // One misread as a letter still sits in that column. A name would reach well past it.
+  return new Set(first.filter((w) => isNumber(w) || w.x1 <= edge));
+}
+
+/**
  * Rebuilds the table from words and their positions. The week or date headings give the
  * column positions; everything left of the first one is the exercise name and its target.
  */
@@ -1087,10 +1130,11 @@ export function wordsToGrid(words: OcrWord[]): Grid {
 
   const targetAtEnd = /(\d+\s*[x×]\s*\d+(?:\s*-\s*(?:\d+|fai\w*))?)$/i;
   const grid: Grid = [];
+  const numbered = rowNumbers(lines.slice(lines.indexOf(header)).map((line) => line.filter((w) => middle(w) < leftEdge)));
   for (const line of lines) {
     // Anything above the headings is the sheet's own column letters, not data.
     if (line !== header && line.reduce((sum, w) => sum + (w.y0 + w.y1) / 2, 0) / line.length < headerY) continue;
-    const left = line.filter((w) => middle(w) < leftEdge).map((w) => w.text.trim());
+    const left = line.filter((w) => middle(w) < leftEdge && !numbered.has(w)).map((w) => w.text.trim());
     const cells: string[] = Array(centers.length).fill("");
     for (const w of line) {
       const x = middle(w);
@@ -1102,7 +1146,12 @@ export function wordsToGrid(words: OcrWord[]): Grid {
     const leftText = left.join(" ").replace(/\s+/g, " ").replace(/^[|\]\[\s]+|[|\]\[\s]+$/g, "");
     if (!leftText && cells.every((c) => c === "")) continue;
     const m = leftText.match(targetAtEnd);
-    const name = m ? leftText.slice(0, m.index).trim() : leftText;
+    // The title over the targets sits beside the first day's name, and is no part of it.
+    const name = m
+      ? leftText.slice(0, m.index).trim()
+      : line === header
+        ? leftText.replace(/\s+(?:sets?\s*(?:[x×&+/]+|and)+\s*reps?|targets?|goals?)$/i, "")
+        : leftText;
     grid.push([name, m ? m[1] : "", ...(line === header ? labels : cells)]);
   }
   return grid;

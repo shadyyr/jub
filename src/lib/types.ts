@@ -48,7 +48,21 @@ export type Food = Macros & {
 };
 
 /** A food that may not be saved yet (search result, scan, or new custom food). */
-export type FoodDraft = Omit<Food, "id"> & { id?: string };
+export type FoodDraft = Omit<Food, "id"> & {
+  id?: string;
+  /** From a listing, and not saved with the food: which macros it leaves out. */
+  unlisted?: ("protein" | "carbs" | "fat")[];
+  /** From a listing, and not saved with the food: whether it says there is alcohol in it. */
+  alcohol?: boolean;
+};
+
+/** What of a food is saved. */
+export const savedPart = (f: FoodDraft): Omit<FoodDraft, "unlisted" | "alcohol"> => {
+  const row = { ...f };
+  delete row.unlisted;
+  delete row.alcohol;
+  return row;
+};
 
 export type FoodEntry = Macros & {
   id: string;
@@ -94,6 +108,8 @@ export type Routine = {
   is_active: boolean;
   /** When the split was last put into use; missed days are only counted from here. */
   schedule_from: string | null;
+  /** Missed days are dealt with up to and including this date. */
+  skips_through: string | null;
   /** The date the first day of the split falls on, if one was chosen, and when it was chosen. */
   starts_on: string | null;
   starts_on_set_at: string | null;
