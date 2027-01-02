@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { LargeNote, WeightNote, isLarge, looksLikeWeight } from "@/components/food-notes";
 import { Button, ErrorNote, LinkButton, NotLoaded, PageHeader, Panel, SkeletonRows, inputClass } from "@/components/ui";
-import { addDays, dayLabel, numberChars, typedNumber } from "@/lib/format";
+import { addDays, dayLabel, isYmd, numberChars, typedNumber } from "@/lib/format";
 import { MoreNutrients } from "@/components/nutrients";
 import { sumNutrients } from "@/lib/nutrients";
 import { amountText, exact, measureFromLabel, roundAmount, unitLabel, type BaseUnit } from "@/lib/units";
@@ -39,7 +39,8 @@ function Diary() {
   const params = useSearchParams();
   // Moves on at midnight, or when the app is opened again the next day.
   const today = useToday();
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(params.get("date") ?? "") ? params.get("date")! : today;
+  const asked = params.get("date");
+  const date = isYmd(asked) ? asked : today;
   const go = (d: string) => router.replace(d === today ? "/food" : `/food?date=${d}`, { scroll: false });
 
   const profile = useProfile();

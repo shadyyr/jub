@@ -9,7 +9,7 @@ import { MoreNutrients } from "@/components/nutrients";
 import { Scanner } from "@/components/scanner";
 import { Button, ErrorNote, Field, NotLoaded, Panel, inputClass } from "@/components/ui";
 import { barcodeForms, canonicalBarcode } from "@/lib/barcode";
-import { num, numberChars, typedNumber } from "@/lib/format";
+import { num, numberChars, shortDate, typedNumber, ymd } from "@/lib/format";
 import { foodIssues, isPer100, labelUrl } from "@/lib/food-checks";
 import { hasWord, words } from "@/lib/food-words";
 import { NUTRIENTS, scaleNutrients, sumNutrients, type NutrientKey, type Nutrients, withPartial } from "@/lib/nutrients";
@@ -31,9 +31,11 @@ import {
 } from "@/lib/units";
 
 async function api<T>(query: string): Promise<T> {
-  const res = await fetch(`/api/food?${query}`);
-  const json = await res.json();
-  if (!res.ok) throw new Error(json.error ?? "Something went wrong.");
+  const { data } = await supabase.auth.getSession();
+  const res = await fetch(`/api/food?${query}`, { headers: { Authorization: `Bearer ${data.session?.access_token ?? ""}` } });
+  // A server that gave up answers with a page of its own rather than ours.
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json) throw new Error(json?.error ?? "Food search isn't answering right now. Try again, or add the food by hand.");
   return json as T;
 }
 
@@ -772,7 +774,7 @@ export function Confirm({
           ) : null}
           {sugarOver ? (
             <Note tone="warn">
-              This takes your added sugar to {num(sugarAfter!)} g today, over your {profile!.added_sugar_goal} g limit.
+              This takes your added sugar to {num(sugarAfter!)} g {date === ymd() ? "today" : `on ${shortDate(date)}`}, over your {profile!.added_sugar_goal} g limit.
             </Note>
           ) : null}
           {large ? <LargeNote kcal={totalKcal} goal={goal} before="logging" /> : null}

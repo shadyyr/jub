@@ -6,7 +6,7 @@ import { Suspense, useState } from "react";
 import { Confirm, NewFoodForm, ScanTab, SearchTab } from "@/components/food-pickers";
 import { MealBuilder, MealsTab, mealMissing } from "@/components/meals";
 import { LinkButton, Segmented, SkeletonRows } from "@/components/ui";
-import { dayLabel } from "@/lib/format";
+import { dayLabel, isYmd } from "@/lib/format";
 import { useToday } from "@/lib/hooks";
 import { supabase } from "@/lib/supabase";
 import { MEALS, type FoodDraft, type SavedMeal } from "@/lib/types";
@@ -24,7 +24,8 @@ export default function AddFoodPage() {
 function AddFood() {
   const params = useSearchParams();
   const today = useToday();
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(params.get("date") ?? "") ? params.get("date")! : today;
+  const asked = params.get("date");
+  const date = isYmd(asked) ? asked : today;
   const initialMeal = MEALS.find((m) => m.id === params.get("meal"))?.id ?? "snack";
   const back = date === today ? "/food" : `/food?date=${date}`;
 

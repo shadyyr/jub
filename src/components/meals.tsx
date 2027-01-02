@@ -216,6 +216,16 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
     setAdding(false);
     setBarcode(null);
   };
+  /** A food made from a label keeps its barcode, so scanning it again finds it. */
+  const keep = useMutation({
+    mutationFn: async ({ food, id }: { food: FoodDraft; id: string }) =>
+      unwrap(await supabase.from("foods").upsert({ ...food, id }, { onConflict: "id" }).select("id")),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["foods"] }),
+  });
+  const create = (f: FoodDraft, foodId: string) => {
+    if (f.barcode) keep.mutate({ food: f, id: foodId });
+    add(f);
+  };
   const edit = (id: string, patch: Partial<Row>) => setRows((old) => old.map((r) => (r.id === id ? { ...r, ...patch } : r)));
 
   const save = useMutation({
@@ -315,7 +325,7 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
               }}
             />
           ) : null}
-          {picker === "new" ? <NewFoodForm barcode={barcode} onDropBarcode={() => setBarcode(null)} onCreate={add} /> : null}
+          {picker === "new" ? <NewFoodForm barcode={barcode} onDropBarcode={() => setBarcode(null)} onCreate={create} /> : null}
         </div>
       </div>
     );
@@ -343,6 +353,10 @@ export function MealBuilder({ meal, onDone }: { meal: SavedMeal | null; onDone: 
           />
         </Field>
       </div>
+
+      {keep.error ? (
+        <ErrorNote error={new Error("The barcode couldn't be saved with that food, so scanning it won't find it yet.")} retry={() => keep.variables && keep.mutate(keep.variables)} />
+      ) : null}
 
       <section aria-labelledby="ingredients">
         <h2 id="ingredients" className="mb-2 text-lg font-bold">
