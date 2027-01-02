@@ -234,6 +234,10 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
   // Follows the weeks chosen until a date is picked.
   const startDate = job.choices.startDate ?? defaultStart(sheet, plateLb, weeks, today);
 
+  // With no year in the headings, sets filled in far ahead look just like a sheet from last year.
+  const first = sheet.weeks[0]?.date;
+  const nextYear = sheet.yearGuessed && first ? `${Number(first.slice(0, 4)) + 1}${first.slice(4)}` : null;
+  const otherYear = nextYear && isDate(nextYear) && nextYear <= today && startDate !== nextYear ? nextYear : null;
   const span = useMemo(() => dateSpan(sheet, { startDate, plateLb, weeks, today }), [sheet, startDate, plateLb, weeks, today]);
   const logged = useQuery({
     queryKey: ["history", "import", span?.from, span?.to],
@@ -533,6 +537,15 @@ function Review({ sheet, job }: { sheet: Sheet; job: ImportJob }) {
           >
             <input className={`${inputClass} num`} type="date" max={today} value={startDate} onChange={(e) => chooseImport({ startDate: e.target.value })} />
           </Field>
+        ) : null}
+        {otherYear ? (
+          <p className="rounded-md bg-surface-2 px-3.5 py-3 text-sm sm:col-span-2">
+            Your headings give no year, and some have sets further ahead than today, so this was read as {startDate.slice(0, 4)}. If these are your
+            latest workouts, with later weeks filled in ahead of time, it should be {otherYear.slice(0, 4)}.{" "}
+            <button type="button" className="font-semibold text-ink underline underline-offset-2" onClick={() => chooseImport({ startDate: otherYear })}>
+              Use {otherYear.slice(0, 4)}
+            </button>
+          </p>
         ) : null}
         {sheet.weeks.length > 1 ? (
           <div>
