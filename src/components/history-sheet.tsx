@@ -4,7 +4,7 @@ import Link from "next/link";
 import { Fragment } from "react";
 import { LinkButton, NotLoaded } from "@/components/ui";
 import { addDays, dateRange, num, repRange, shortDate, weekNumber } from "@/lib/format";
-import { HISTORY_LIMIT, isSkippedDay, useRoutines, useWorkoutHistory } from "@/lib/hooks";
+import { HISTORY_LIMIT, isEmptyDay, isSkippedDay, useRoutines, useWorkoutHistory } from "@/lib/hooks";
 import type { HistorySession, Routine } from "@/lib/types";
 
 type SheetRow = { exerciseId: string; name: string; target: string | null };
@@ -35,6 +35,8 @@ function buildSheet(sessions: HistorySession[], start: string, routine: Routine 
   let last = 1;
   // Oldest first, so exercises no longer in the split are listed in the order they were done.
   for (const s of [...sessions].reverse()) {
+    // Nothing to put in the sheet: a workout that was cleared, or a skipped day from before week 1.
+    if (isEmptyDay(s) || s.session_date < start) continue;
     const name = s.day_name.trim().toLowerCase();
     // A workout from an older split joins the current day of the same name.
     const key = s.routine_day_id && days.has(s.routine_day_id) ? s.routine_day_id : (byName.get(name) ?? `name:${name}`);
@@ -133,7 +135,7 @@ export function HistorySheet() {
                 {day.rows.map((row) => (
                   <tr key={row.exerciseId}>
                     <th scope="row" className={`${stuck} z-10 max-w-36 bg-surface px-2.5 py-2 text-left align-top font-medium md:max-w-52`}>
-                      <Link href={`/history?exercise=${row.exerciseId}`} className="break-words underline-offset-4 hover:underline">
+                      <Link href={`/history?exercise=${row.exerciseId}&from=weeks`} className="break-words underline-offset-4 hover:underline">
                         {row.name}
                       </Link>
                       {row.target ? <span className="num block text-xs font-normal text-ink-2">{row.target}</span> : null}

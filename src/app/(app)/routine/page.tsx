@@ -357,6 +357,7 @@ function NewRoutine({
         name: title,
         is_active: true,
         schedule_from: ymd(),
+        skips_through: null,
         starts_on: null,
         starts_on_set_at: null,
         routine_days: days.map((d) => ({ ...d, routine_day_exercises: [] })),

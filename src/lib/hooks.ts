@@ -66,7 +66,7 @@ export function useExercises() {
   });
 }
 
-const ROUTINE_SELECT = "id,name,is_active,schedule_from,starts_on,starts_on_set_at,routine_days(*,routine_day_exercises(*,exercises(id,name)))";
+const ROUTINE_SELECT = "id,name,is_active,schedule_from,skips_through,starts_on,starts_on_set_at,routine_days(*,routine_day_exercises(*,exercises(id,name)))";
 
 function sortRoutine(r: Routine): Routine {
   r.routine_days.sort((a, b) => a.position - b.position);
@@ -121,13 +121,17 @@ export const fetchWorkout = async (id: string) =>
 export const isSkippedDay = (s: HistorySession) =>
   s.set_logs.length === 0 && s.session_exercise_status.length > 0 && s.session_exercise_status.every((x) => x.status === "skipped");
 
-/** Logged workouts, newest first, and the date of the first one ever, which week 1 starts on. */
+/** A workout that was started and then had everything in it cleared. */
+export const isEmptyDay = (s: HistorySession) => s.set_logs.length === 0 && s.session_exercise_status.length === 0;
+
+/** Logged workouts, newest first, and the date of the first one with a set in it, which week 1 starts on. */
 export function useWorkoutHistory() {
   return useQuery({
     queryKey: ["history", "weeks"],
     queryFn: async () => {
+      // Days marked as skipped before anyone trained don't start the count.
       const first = unwrap(
-        await supabase.from("workout_sessions").select("session_date").order("session_date").limit(1),
+        await supabase.from("workout_sessions").select("session_date,set_logs!inner(id)").order("session_date").limit(1),
       ) as { session_date: string }[];
       const sessions = unwrap(
         await supabase
@@ -137,7 +141,7 @@ export function useWorkoutHistory() {
           .order("started_at", { ascending: false })
           .limit(HISTORY_LIMIT),
       ) as unknown as HistorySession[];
-      return { start: first[0]?.session_date ?? null, sessions };
+      return { start: first[0]?.session_date ?? sessions.at(-1)?.session_date ?? null, sessions };
     },
   });
 }

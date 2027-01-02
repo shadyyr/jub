@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, ErrorNote, Fold, LinkButton, NotLoaded, PageHeader, Panel } from "@/components/ui";
 import { addDays, monthDay, num, numberChars, parseYmd, repRange, shortDate, typedNumber, ymd } from "@/lib/format";
 import { useExercises, useRecentSessions, useRoutines, useToday } from "@/lib/hooks";
+import { settleMissed } from "@/lib/missed";
 import { recordOf, scheduleOf, wasTrained } from "@/lib/schedule";
 import { supabase, unwrap } from "@/lib/supabase";
 import {
@@ -34,8 +35,24 @@ import type {
 } from "@/lib/types";
 
 export default function WorkoutPage() {
-  const today = useToday();
-  // A new day starts the page over, on the day of the split that has come up.
+  const now = useToday();
+  const [today, setToday] = useState(now);
+  // A new day starts the page over, on the day of the split that has come up. Not in the middle of
+  // typing a set, though: that waits until the box is left, which is when the set is saved.
+  useEffect(() => {
+    if (now === today) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const turn = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => !document.activeElement?.matches("main input") && setToday(now));
+    };
+    turn();
+    document.addEventListener("focusout", turn);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("focusout", turn);
+    };
+  }, [now, today]);
   return <Workout key={today} today={today} />;
 }
 
@@ -216,16 +233,12 @@ function useMarkMissed(
   useEffect(() => {
     const routine = routines.data?.find((r) => r.is_active);
     if (!settled || asked.current || !routine?.routine_days.length) return;
-    const { missed } = scheduleOf(routine, recent.data ?? [], today);
-    if (missed.length === 0) return;
     asked.current = true;
-    supabase
-      .rpc("mark_missed_days", { p_routine: routine.id, p_through: addDays(today, -1), p_days: missed })
-      .then(({ data }) => {
-        if (!data) return;
-        qc.invalidateQueries({ queryKey: ["sessions-recent"] });
-        qc.invalidateQueries({ queryKey: ["history"] });
-      });
+    settleMissed(routine, recent.data ?? [], today).then((added) => {
+      if (!added) return;
+      qc.invalidateQueries({ queryKey: ["sessions-recent"] });
+      qc.invalidateQueries({ queryKey: ["history"] });
+    });
   }, [settled, routines.data, recent.data, today, qc]);
 }
 
@@ -253,6 +266,26 @@ function mergeRepeats(list: RoutineDayExercise[]): RoutineDayExercise[] {
     byExercise.set(x.exercise_id, first ? { ...first, target_sets: Math.min(20, first.target_sets + x.target_sets) } : x);
   }
   return [...byExercise.values()];
+}
+
+/** The sets from the last time each exercise was done before a date, for looking back at a workout. */
+async function setsBefore(date: string, exerciseIds: string[]): Promise<LastSet[]> {
+  const rows = unwrap(
+    await supabase
+      .from("set_logs")
+      .select("exercise_id,session_id,set_number,weight,reps,workout_sessions!inner(session_date,day_name,started_at)")
+      .in("exercise_id", exerciseIds)
+      .lt("workout_sessions.session_date", date)
+      .order("workout_sessions(session_date)", { ascending: false })
+      .order("workout_sessions(started_at)", { ascending: false })
+      .limit(1000),
+  ) as unknown as (Omit<LastSet, "session_date" | "day_name"> & { workout_sessions: { session_date: string; day_name: string } })[];
+  // Newest first, so the first workout seen for an exercise is its last one.
+  const latest = new Map<string, string>();
+  for (const r of rows) if (!latest.has(r.exercise_id)) latest.set(r.exercise_id, r.session_id);
+  return rows
+    .filter((r) => latest.get(r.exercise_id) === r.session_id)
+    .map(({ workout_sessions: s, ...r }) => ({ ...r, session_date: s.session_date, day_name: s.day_name }));
 }
 
 /** "150 × 7, 7, 6 · 140 × 8": sets in order, with the weight said once for each run of it. */
@@ -308,10 +341,12 @@ function DayWorkout({
   });
   // What you did the last time each exercise came up, on any day of the split.
   const last = useQuery({
-    queryKey: ["last", exerciseIds.join(","), sessionId],
+    queryKey: ["last", exerciseIds.join(","), sessionId, past],
     placeholderData: keepPreviousData,
     queryFn: async () =>
-      unwrap(await supabase.rpc("last_sets", { p_exercise_ids: exerciseIds, p_exclude: sessionId })) as LastSet[],
+      past
+        ? setsBefore(past, exerciseIds)
+        : (unwrap(await supabase.rpc("last_sets", { p_exercise_ids: exerciseIds, p_exclude: sessionId })) as LastSet[]),
   });
 
   // The workout started by the first change, until the page has been drawn with it.
@@ -332,6 +367,15 @@ function DayWorkout({
     document.addEventListener("visibilitychange", leave);
     return () => document.removeEventListener("visibilitychange", leave);
   }, []);
+
+  // Sets with a weight and no reps, or the other way round, can't be saved. Finish mentions them once.
+  const [unfinished, setUnfinished] = useState(0);
+  const tryFinish = () => {
+    const halves = box.current?.querySelectorAll("[data-half]").length ?? 0;
+    if (halves && !unfinished) return setUnfinished(halves);
+    setUnfinished(0);
+    finish.mutate();
+  };
 
   const finish = useMutation({
     // Says so at once when there is no signal, rather than waiting in silence.
@@ -395,7 +439,7 @@ function DayWorkout({
 
       <UnsavedNote />
 
-      <div ref={box} className="anim-in space-y-4">
+      <div ref={box} onChange={() => setUnfinished(0)} className="anim-in space-y-4">
         {[
           ...planned.map((rde) => ({ rde, planned: true })),
           ...extra.map(({ id, name }) => ({
@@ -419,16 +463,26 @@ function DayWorkout({
             planned={planned}
             plannedOtherwise={(dayName) => planned && plannedOtherwise(rde, dayName)}
             logs={logged.filter((s) => s.exercise_id === rde.exercise_id)}
-            // Looking back, a workout done since then is not "last time".
-            last={(last.data ?? []).filter((s) => s.exercise_id === rde.exercise_id && (!past || s.session_date < past))}
+            last={(last.data ?? []).filter((s) => s.exercise_id === rde.exercise_id)}
             status={marked.find((s) => s.exercise_id === rde.exercise_id)?.status ?? null}
             onSave={(n, weight, reps) => saveSet(ensureSession(), rde.exercises, n, { weight, reps })}
             onClear={(n) => sessionId && saveSet(sessionId, rde.exercises, n, null)}
             onStatus={(status) => saveStatus(ensureSession(), rde.exercises, status)}
+            onClearAll={() =>
+              logged.filter((s) => s.exercise_id === rde.exercise_id).forEach((s) => sessionId && saveSet(sessionId, rde.exercises, s.set_number, null))
+            }
           />
         ))}
       </div>
 
+      {unfinished ? (
+        <p role="alert" className="anim-in mt-6 rounded-md bg-surface-2 px-3.5 py-3 text-sm text-ink-2">
+          <span className="font-semibold text-warn">
+            {unfinished === 1 ? "One set is" : `${unfinished} sets are`} missing a weight or reps.
+          </span>{" "}
+          Fill {unfinished === 1 ? "it" : "them"} in above, or tap Finish again to leave {unfinished === 1 ? "it" : "them"} out.
+        </p>
+      ) : null}
       {finish.error ? (
         <div className="mt-6">
           <ErrorNote error={finish.error} />
@@ -439,7 +493,7 @@ function DayWorkout({
           {logged.length} {logged.length === 1 ? "set" : "sets"} logged
         </p>
         {past ? null : (
-          <Button variant="primary" disabled={!sessionId || finish.isPending} onClick={() => finish.mutate()}>
+          <Button variant="primary" disabled={!sessionId || finish.isPending} onClick={tryFinish}>
             {finish.isPending ? "Saving…" : `Finish ${day.name}`}
           </Button>
         )}
@@ -492,6 +546,7 @@ function ExerciseCard({
   onSave,
   onClear,
   onStatus,
+  onClearAll,
 }: {
   rde: RoutineDayExercise;
   /** False for an exercise that was logged but is no longer on this day. */
@@ -504,6 +559,8 @@ function ExerciseCard({
   onSave: (n: number, weight: number, reps: number) => void;
   onClear: (n: number) => void;
   onStatus: (s: ExerciseStatus | null) => void;
+  /** Takes away every set logged for it in this workout. */
+  onClearAll: () => void;
 }) {
   // Sets added beyond the plan, and never fewer rows than there are sets logged.
   const [added, setAdded] = useState(0);
@@ -560,7 +617,17 @@ function ExerciseCard({
         >
           {/* A new key for each mark, so switching between the two brings in the new words. */}
           <p key={marked} className="anim-fade px-4 pb-4 text-sm text-ink-2">
-            Marked {marked === "injury" ? "as injury" : "skipped"} for this session. Nothing to log.
+            Marked {marked === "injury" ? "as injury" : "skipped"} for this session.{" "}
+            {logs.length ? (
+              <>
+                The {logs.length === 1 ? "set" : `${logs.length} sets`} you logged still {logs.length === 1 ? "counts" : "count"}.{" "}
+                <button type="button" className="font-semibold text-ink underline underline-offset-2" onClick={onClearAll}>
+                  Remove {logs.length === 1 ? "it" : "them"}
+                </button>
+              </>
+            ) : (
+              "Nothing to log."
+            )}
           </p>
         </div>
         <Fold open={!status}>
@@ -640,6 +707,19 @@ function SetRow({
   const weight = draft?.weight ?? (log ? num(Number(log.weight), 2) : "");
   const reps = draft?.reps ?? (log ? String(log.reps) : "");
 
+  // One box filled and the other not, once the row has been left. It can't be saved like that.
+  const [left, setLeft] = useState(false);
+  const half = !!draft && (draft.weight.trim() === "") !== (draft.reps.trim() === "");
+  const type = (next: { weight: string; reps: string }) => {
+    setDraft(next);
+    setLeft(false);
+  };
+  /** Going from one box of the row to the other is not leaving it. */
+  const leave = (e: React.FocusEvent<HTMLInputElement>) => {
+    commit();
+    if (!e.currentTarget.closest("li")?.contains(e.relatedTarget)) setLeft(true);
+  };
+
   function commit() {
     if (!draft) return;
     const wt = draft.weight.trim();
@@ -666,7 +746,7 @@ function SetRow({
   }
 
   return (
-    <li className={`grid grid-cols-[1.5rem_1fr_1fr] items-center gap-2 py-1 ${added ? "anim-in" : ""}`}>
+    <li data-half={half || undefined} className={`grid grid-cols-[1.5rem_1fr_1fr] items-center gap-2 py-1 ${added ? "anim-in" : ""}`}>
       <span className="num text-base font-medium text-ink-2">{n}</span>
       <input
         className={cell}
@@ -676,9 +756,9 @@ function SetRow({
         aria-label={`${name}, set ${n}, weight in pounds${ghost ? `, last time ${num(Number(ghost.weight), 2)}` : ""}`}
         placeholder={ghost ? num(Number(ghost.weight), 2) : "—"}
         value={weight}
-        onChange={(e) => setDraft({ weight: numberChars(e.target.value), reps })}
+        onChange={(e) => type({ weight: numberChars(e.target.value), reps })}
         onKeyDown={(e) => e.key === "Enter" && commit()}
-        onBlur={commit}
+        onBlur={leave}
       />
       <span className="relative">
         <input
@@ -689,9 +769,9 @@ function SetRow({
           aria-label={`${name}, set ${n}, reps${ghost ? `, last time ${ghost.reps}` : ""}`}
           placeholder={ghost ? String(ghost.reps) : "—"}
           value={reps}
-          onChange={(e) => setDraft({ weight, reps: e.target.value.replace(/\D/g, "") })}
+          onChange={(e) => type({ weight, reps: e.target.value.replace(/\D/g, "") })}
           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-          onBlur={commit}
+          onBlur={leave}
         />
         <span className="pointer-events-none absolute top-1/2 right-3 flex -translate-y-1/2">
           {delta === "up" ? (
@@ -703,6 +783,13 @@ function SetRow({
           ) : null}
         </span>
       </span>
+      {half && left ? (
+        <p role="status" className="anim-in col-span-2 col-start-2 pb-1 text-sm text-warn">
+          {log ? "Not changed yet. " : "Not saved yet. "}
+          {weight.trim() === "" ? "Add the weight, or 0 for bodyweight." : "Add the reps."}
+          {log ? " Clear both boxes to remove the set." : ""}
+        </p>
+      ) : null}
     </li>
   );
 }
