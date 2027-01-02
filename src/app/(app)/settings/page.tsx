@@ -1,10 +1,11 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { applyTheme, readTheme, useAuth, type ThemeChoice } from "@/components/providers";
 import { Button, ErrorNote, LinkButton, NotLoaded, PageHeader, Segmented, inputClass } from "@/components/ui";
 import { useProfile } from "@/lib/hooks";
+import { editsSaved } from "@/lib/split-edits";
 import { supabase, unwrap } from "@/lib/supabase";
 import type { Profile } from "@/lib/types";
 
@@ -13,11 +14,18 @@ export default function SettingsPage() {
   const profile = useProfile();
   // This page only mounts in the browser after sign-in, so reading storage here is safe.
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
+  // Signing out a second time means it, unsaved changes or not.
+  const warned = useRef(false);
   const signOut = useMutation({
     // Works without signal, and leaves the user's other devices signed in.
     networkMode: "always",
     retry: 0,
     mutationFn: async () => {
+      // Edits to the split live only in this tab until they are saved, so give them a moment.
+      if (!warned.current && !(await editsSaved(5_000))) {
+        warned.current = true;
+        throw new Error("Changes to your split are still being saved. Wait until you have signal, or sign out again to drop them.");
+      }
       const { error } = await supabase.auth.signOut({ scope: "local" });
       // Only worth saying if this device is still signed in; the rest sorts itself out.
       if (error && (await supabase.auth.getSession()).data.session) throw new Error(error.message);
@@ -61,7 +69,7 @@ export default function SettingsPage() {
         <h2 id="account" className="mb-1 text-lg font-semibold">Account</h2>
         <p className="mb-4 text-ink-2">Signed in as {user?.email}</p>
         <Button disabled={signOut.isPending} onClick={() => signOut.mutate()}>
-          Sign out
+          {signOut.isPending ? "Signing out…" : "Sign out"}
         </Button>
         {signOut.error ? (
           <div className="mt-3">
